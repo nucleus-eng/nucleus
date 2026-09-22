@@ -23,4 +23,5 @@ class PlateReaderLoader(ABC):
     @classmethod
     @abstractmethod
     def load(cls, path: Path | str) -> PlateReaderResult:
+        """Load ``path`` -- a local file or a URL (see ``cdk.lib.remote``)."""
         ...

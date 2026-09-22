@@ -18,7 +18,6 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict
-from urllib.parse import urlparse
 
 import pandas as pd
 import pint
@@ -38,6 +37,7 @@ import torch
 from cellpose import models
 
 from cdk.lib.imaging import normalized_sphere_intensity, sphere_volume
+from cdk.lib.remote import is_url, source_name
 
 log = logging.getLogger(__name__)
 
@@ -189,11 +189,7 @@ def _rename_regionprops(prop_labels: List[str], channel_labels: List[str]) -> Li
 # -----------------
 #
 # A dataset is either a local directory or a URL, and the two disagree about how
-# the store is opened and what the plate is called.
-
-def _is_url(dataset_path: str | Path) -> bool:
-    return isinstance(dataset_path, str) and "://" in dataset_path
-
+# the store is opened. What the plate is called is cdk.lib.remote's business.
 
 def _as_store(dataset_path: str | Path):
     """The plate as something ``ngff_zarr`` can drill into.
@@ -203,23 +199,10 @@ def _as_store(dataset_path: str | Path):
     which collapses the ``//`` in the scheme and then finds no group; handing
     it a store instance takes its ``StorePath`` branch instead.
     """
-    if _is_url(dataset_path):
+    if is_url(dataset_path):
         return zarr.storage.FsspecStore.from_url(dataset_path)
 
     return dataset_path
-
-
-def _dataset_name(dataset_path: str | Path) -> str:
-    """What the plate is called, which is what its measurement CSV is named.
-
-    The CSV lands in the working directory either way, so a URL contributes
-    only its last segment; the whole URL would be a nested relative path whose
-    parent directories do not exist.
-    """
-    if _is_url(dataset_path):
-        return Path(urlparse(dataset_path).path).name
-
-    return Path(dataset_path).name
 
 
 def _get_spacing_microns(multiscales: nz.Multiscales, axes="yx", pyramid_level=0) -> List[float]:
@@ -336,14 +319,17 @@ def process_dataset(
     # HTTP store refuses the write outright, and no remote store has ever been
     # written to here. The attempt would come after a full GPU pass over every
     # well, so refuse up front rather than at the end.
-    if write_labels and _is_url(dataset_path):
+    if write_labels and is_url(dataset_path):
         raise ValueError(
             f"write_labels=True cannot write back to {dataset_path}: labels can only "
             "be written to a local dataset. Re-run with write_labels=False, or "
             "against a local copy."
         )
 
-    dataset_name = _dataset_name(dataset_path)
+    # The CSV lands in the working directory either way, so a URL contributes
+    # only its last segment; the whole URL would be a nested relative path
+    # whose parent directories do not exist.
+    dataset_name = source_name(dataset_path)
 
     plate = nz.from_hcs_zarr(_as_store(dataset_path))
 

@@ -443,8 +443,8 @@ cannot be captioned with a factor it is not showing.
 Every plot also takes `title=`, for when the derived caption is not the one you
 want: a string replaces the figure title, `title=""` drops it (for a figure
 going into a slide that carries its own heading), and leaving it off keeps the
-derived one. The four overview plots and `plot_summary` are untitled by
-default, so there `title=` is the only caption they draw. Set it here rather
+derived one. The three overview plots are untitled by default, so there
+`title=` is the only caption they draw. Set it here rather
 than on the returned figure -- each plot tunes the title's size and position to
 its own layout, and `fig.suptitle(...)` afterwards resets both to matplotlib's
 defaults.
@@ -452,32 +452,22 @@ defaults.
 ```python
 m.plot_positive_fraction(data)                          # "Top 1% fraction vs ..."
 m.plot_positive_fraction(data, title="Plate 3 - Mg sweep")
-m.plot_qc(data, title="")                               # untitled
+m.plot_summary(data, title="")                          # untitled
 ```
 
 | Function | Output |
 |---|---|
-| `plot_summary(data)` | 3-panel figure: mean intensity vs time, object count vs time, size histogram |
+| `plot_summary(data, channels=None, normalize=False, ...)` | **Acquisition** QC: one panel per metric — the object count, then the median of each channel in `channels` over time. `channels` is one name or a list of them, in the order the panels should read, and defaults to the reporter alone; add the segmentation channel to watch the acquisition itself. It stands in for the `value` / `channel` pair the single-value plots take, since this is the one plot drawing several measurements at once. `normalize=True` divides every intensity panel by its condition's earliest timepoint, leaving the count raw. A decaying membrane trace is bleaching; a moving count means objects drifting out of frame or the segmentation changing its mind. Not to be confused with `plot_cell_grid`, which is *segmentation* QC. |
 | `plot_size(data, timepoints=None)` | Diameter histograms, faceted by label column and timepoint. Defaults to the last timepoint. |
-| `plot_fogplot(data)` | Strip plot of per-object intensity vs timepoint, one row per condition. The "fog" is the per-object scatter at `alpha=0.1`. |
-| `plot_fogplot_compare(data)` | Same, overlaid by condition, subsampled to at most `MAX_COMPARISON_TIMEPOINTS` (9) timepoints by striding. |
+| `plot_density_over_time(data, bins=60, logy=True, ...)` | Every object counted into a bin, one panel per condition, each timepoint normalised to its own object count. The reading a violin gives — where the population sat and whether it split — but counted rather than fitted, so a gap between two bands is real empty space and nothing is invented between the bins. Takes the frame as loaded at any size: 3.3M objects render in under a second. Normalising per timepoint is what separates "more objects were found here" from "the population moved here", since counts drift over a run — the count itself belongs to `plot_summary`. The value axis spans every object, including any sitting at the sensor's ceiling. `logy=False` turns the y axis linear, which a bounded measure needs, for the same reason as `plot_quantile_ribbon`. |
+| `plot_fogplot(data, ...)` | Strip plot of per-object intensity vs timepoint, one row per condition. The "fog" is the per-object scatter at `alpha=0.1`. |
+| `plot_fogplot_compare(data, ...)` | Same, overlaid by condition, subsampled to at most `MAX_COMPARISON_TIMEPOINTS` (9) timepoints by striding. |
 | `plot_intensity(data, ...)` | Mean intensity over time, one line per condition. |
 | `plot_quantile_ribbon(data, logy=True, ...)` | Median, IQR and P10–P90 of `value` over time, one panel per condition. What a violin says about spread, read as a time series. Pass `quantiles=` from `quantile_table` to reuse a table you already have. `logy=False` turns the y axis linear, which a bounded measure needs — `Eccentricity` is 0 for a circle, and a log axis both squashes its range and drops the objects sitting at 0. |
 | `plot_ecdf(data, timepoints=None, logx=True, show_gate=True, ...)` | Empirical CDF at a few timepoints, with each well's own baseline gate as a dotted line. `logx=False` turns the x axis linear and `show_gate=False` drops the gate lines; a `value` that is not a brightness wants both, since the gate reads as "how bright is bright". |
 | `plot_positive_fraction(data, y=VOLUME_COLUMN, logy=True, ...)` | Three rows: % of objects above their well's baseline gate, the median brightness of those positives, and the median `y` of each population. Separates "more objects turned on" from "the same ones got brighter", and guards against a third reading — if the positives are simply the big objects, the gate is partly a size readout. `y` is whichever per-object measure that third row compares, volume by default; pass `y="Eccentricity", logy=False` to ask whether the positives are instead the elongated ones. Only that row follows `logy` — brightness is the tail of a distribution and stays logged. |
 | `plot_size_expression(data, x=VOLUME_COLUMN, y=None, timepoints=None, logx=True, logy=True, ...)` | log `y` against log `x` as a hexbin with its OLS slope per panel. Slope ≈ 0 means concentration is size-independent, < 0 that larger objects are more dilute. Any two per-object columns work — `x="Eccentricity", logx=False` puts shape on the x axis against the reporter. `logx=False` / `logy=False` make either axis linear, needed for a column that can be zero or negative, since a logged axis drops the rows its column is non-positive on. The slope is always fitted in the space drawn, so only a log-log panel carries that reading. |
-| `plot_qc(data, membrane=None, ...)` | **Acquisition** QC: the membrane channel normalised to each condition's earliest timepoint, and the object count. A decaying membrane trace is bleaching; a moving count means objects drifting out of frame or the segmentation changing its mind. Not to be confused with `plot_cell_grid`, which is *segmentation* QC. |
 
-`plot_size_expression` is the only figure here not drawn by seaborn — it needs
-`hexbin` with a colour limit shared across panels, which seaborn has no form
-for. `plot_summary` keeps a hand-built 1×3 grid because its panels are three
-different plot kinds.
-
-`plot_qc` resolves `membrane` to the channel that is not the reporter when the
-frame has exactly two, and asks to be told beyond that. Which channel carries
-the membrane dye is a property of the acquisition rather than of these
-measurements, so `DEFAULT_SEGMENT_CHANNELS` stays in `raw_image_process` and
-`analysis` never learns about dyes.
 
 ### `plot_cell_grid`
 

@@ -1028,7 +1028,7 @@ class PlateReaderResult(Sequence[PlateReaderData]):
     data: list[PlateReaderData]
     _plates: list[int]
     metadata: pd.DataFrame
-    source_file: Path
+    source_file: Path | str
     platemap: pd.DataFrame | None = field(default=None, compare=True)
 
     @overload

@@ -16,7 +16,18 @@ from pathlib import Path
 
 import pandas as pd
 
+from cdk.lib.remote import open_binary, source_suffix
+
 log = logging.getLogger(__name__)
+
+# Platemap format -> the pandas reader that understands it. Each is handed an
+# open binary stream, so a local file and a URL take the same path.
+_READERS = {
+    ".csv": pd.read_csv,
+    ".tsv": pd.read_table,
+    ".xlsx": pd.read_excel,
+    ".xls": pd.read_excel,
+}
 
 
 class PlatemapColumn(StrEnum):
@@ -46,9 +57,10 @@ def load_platemap(path: Path | str | io.StringIO, sep: str = ",") -> pd.DataFram
     """Load a platemap from a CSV, TSV, or XLSX file.
 
     Args:
-        path: Path to the platemap file, or a StringIO object. When a file path
-            is provided the format is inferred from the extension. When a StringIO
-            is provided the content is read as delimited text using ``sep``.
+        path: Path to the platemap file, a URL pointing at one, or a StringIO
+            object. When a path or URL is provided the format is inferred from
+            the extension. When a StringIO is provided the content is read as
+            delimited text using ``sep``.
         sep: Delimiter to use when reading a StringIO (default ``","``). Pass
             ``"\\t"`` for tab-separated content. Ignored when ``path`` is a file.
 
@@ -62,18 +74,13 @@ def load_platemap(path: Path | str | io.StringIO, sep: str = ",") -> pd.DataFram
     if isinstance(path, io.StringIO):
         df = pd.read_csv(path, sep=sep)
     else:
-        path = Path(path)
-        ext = path.suffix.lower()
-        if ext == ".csv":
-            df = pd.read_csv(path)
-        elif ext == ".tsv":
-            df = pd.read_table(path)
-        elif ext in (".xlsx", ".xls"):
-            df = pd.read_excel(path)
-        else:
+        ext = source_suffix(path)
+        if ext not in _READERS:
             raise ValueError(
                 f"Unsupported platemap format {ext!r}. Use .csv, .tsv, or .xlsx."
             )
+        with open_binary(path) as handle:
+            df = _READERS[ext](handle)
 
     df = df[[col for col in df.columns if not col.startswith("Unnamed:")]]
 
