@@ -17,10 +17,8 @@ Importing this package pulls in torch and cellpose by way of
 :mod:`raw_image_process`. Import :mod:`analysis` directly to stay clear of
 them.
 
-Note the two QC entry points are different things: :func:`plot_qc` checks
-the *acquisition* (membrane bleaching, object count) from the measurements
-alone, while :func:`plot_cell_grid` checks the *segmentation* and needs the
-zarr.
+Note :func:`plot_cell_grid` checks the *segmentation*
+and needs the zarr file.
 
 Full reference in ``docs/microscopy.md``.
 """
@@ -50,18 +48,19 @@ from .analysis import (
     intensity_column,
     label_column,
     load,
+    plot_density_over_time,
     plot_ecdf,
     plot_fogplot,
     plot_fogplot_compare,
     plot_intensity,
     plot_positive_fraction,
-    plot_qc,
     plot_quantile_ribbon,
     plot_size,
     plot_size_expression,
     plot_summary,
     positive_gate,
     quantile_table,
+    subsample,
     time_column,
 )
 from .segmentation_qc import DEFAULT_CROP_INFO, plot_cell_grid

@@ -63,15 +63,17 @@ def test_intensity_column_rejects_an_absent_channel(measurements):
         analysis.intensity_column(measurements, "mCherry")
 
 
-def test_membrane_column_is_the_channel_that_is_not_the_reporter(measurements):
-    column = analysis._membrane_column(measurements)
-    assert column == "Intensity Mean (Alexa Fluor 647)"
+def test_intensity_columns_resolves_names_and_columns_alike(measurements):
+    """plot_summary's channels= takes either spelling."""
+    assert analysis._intensity_columns(measurements, "Alexa Fluor 647") == [
+        "Intensity Mean (Alexa Fluor 647)"]
+    assert analysis._intensity_columns(
+        measurements, ["Intensity Mean (Alexa Fluor 647)"]) == [
+        "Intensity Mean (Alexa Fluor 647)"]
 
 
-def test_membrane_column_needs_naming_beyond_two_channels(measurements):
-    measurements["Intensity Mean (DAPI)"] = 0
-    with pytest.raises(ValueError, match="membrane"):
-        analysis._membrane_column(measurements)
+def test_intensity_columns_is_empty_when_none_are_asked_for(measurements):
+    assert analysis._intensity_columns(measurements, None) == []
 
 
 # Factor levels and colour

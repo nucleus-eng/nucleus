@@ -78,6 +78,7 @@ from typing import NamedTuple
 import numpy as np
 import pandas as pd
 
+from cdk.lib.remote import as_source, open_binary, read_text, source_suffix
 from ..base import PlateReaderLoader, plate_loader
 from ..result import PlateReaderResult, PlateReaderData, PlateReaderDataFormat
 from ..constants import (
@@ -150,7 +151,8 @@ class BiotekLoader(PlateReaderLoader):
         metadata frame.
 
         Args:
-            path: Path to the Gen5 export (``.txt`` or ``.xlsx``).
+            path: Path to the Gen5 export (``.txt`` or ``.xlsx``), or a URL
+                pointing at one.
             keep_diagnostic_metadata: Retain internal bookkeeping columns
                 (``inferred_label``, ``supported_mode``, ``read_type``, …) on the
                 output instead of dropping them — useful when debugging read
@@ -164,14 +166,14 @@ class BiotekLoader(PlateReaderLoader):
             ValueError: If no plate blocks are found (typically a non-Gen5 file
                 or a non-UTF-8 encoding).
         """
-        path = Path(path)
+        path = as_source(path)
         # Optics source (filter vs monochromator) is inferred from the Gen5
         # export rather than read directly, and may be incorrect.
         log.info("BioTek optics source (filter/monochromator) is inferred and may be incorrect.")
-        if path.suffix.lower() == ".xlsx":
+        if source_suffix(path) == ".xlsx":
             lines = cls._read_workbook_lines(path)
         else:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = read_text(path)
             lines = text.splitlines()
 
         block_starts = [
@@ -207,7 +209,7 @@ class BiotekLoader(PlateReaderLoader):
         )
 
     @classmethod
-    def _read_workbook_lines(cls, path: Path) -> list[str]:
+    def _read_workbook_lines(cls, path: Path | str) -> list[str]:
         """Render a Gen5 .xlsx export to the lines its .txt export would have.
 
         Concatenates the per-worksheet conversions so the rest of ``load`` can
@@ -216,7 +218,8 @@ class BiotekLoader(PlateReaderLoader):
         not hit by current files (data ends 23:12)."""
         from openpyxl import load_workbook
 
-        wb = load_workbook(path, data_only=True)
+        with open_binary(path) as handle:
+            wb = load_workbook(handle, data_only=True)
         lines: list[str] = []
         for ws in wb.worksheets:
             lines.extend(_xlsx_rows_to_lines(list(ws.iter_rows())))

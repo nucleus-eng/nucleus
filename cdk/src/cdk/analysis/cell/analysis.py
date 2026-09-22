@@ -30,17 +30,21 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 from matplotlib.collections import PolyCollection
-from matplotlib.colors import LogNorm
+from matplotlib.colors import LogNorm, PowerNorm
 from matplotlib.patches import Patch
+
+from cdk.lib.remote import (
+    HTTP_HEADERS,
+    as_source,
+    is_url,
+    source_suffix,
+)
 
 log = logging.getLogger(__name__)
 
 MAX_COMPARISON_TIMEPOINTS = 9
 DEFAULT_SAMPLE_COUNT = None
 
-# Resolution every figure here is returned at. Screen default is 100, which
-# renders these dense per-object scatters too coarse to read once they are
-# dropped into a slide or a PDF.
 FIGURE_DPI = 300
 
 # Column naming. This module is the one the others import from -- it pulls in
@@ -65,12 +69,9 @@ QUANTILE_COLUMNS = ["p10", "p25", "p50", "p75", "p90", "p99"]
 # own baseline. See positive_gate.
 GATE_QUANTILE = 0.99
 
-# Storage options passed to pd.read_parquet when loading from a URL. A
-# browser-like User-Agent is required to avoid being rejected by the server.
-PARQUET_STORAGE_OPTIONS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                  "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-}
+# Storage options passed to pd.read_parquet when loading from a URL; pandas
+# forwards them as request headers. See cdk.lib.remote.
+PARQUET_STORAGE_OPTIONS = dict(HTTP_HEADERS)
 
 
 # Loading
@@ -79,7 +80,8 @@ PARQUET_STORAGE_OPTIONS = {
 def load(data_path: str | Path,
          platemap_path: str | Path | None = None,
          sample: int = DEFAULT_SAMPLE_COUNT,
-         minutes_per_timepoint: float | None = None) -> pd.DataFrame:
+         minutes_per_timepoint: float | None = None,
+         random_state=None) -> pd.DataFrame:
     """Measurements from ``data_path``, optionally merged with a platemap.
 
     ``minutes_per_timepoint`` adds a ``Time (min)`` column, which every plot
@@ -87,22 +89,17 @@ def load(data_path: str | Path,
     """
     log.debug(f"Loading microscopy data from {data_path}")
 
-    # URLs must be kept as strings -- Path() would collapse the "//" in the
-    # scheme. Detect them before any Path conversion.
-    is_url = isinstance(data_path, str) and "://" in data_path
+    from_url = is_url(data_path)
+    data_path = as_source(data_path)
+    suffix = source_suffix(data_path)
 
-    if not is_url and isinstance(data_path, str):
-        data_path = Path(data_path)
-
-    name = data_path if is_url else data_path.name
-
-    if name.endswith(".parquet"):
-        if is_url:
+    if suffix == ".parquet":
+        if from_url:
             data = pd.read_parquet(
                 data_path, storage_options=PARQUET_STORAGE_OPTIONS)
         else:
             data = pd.read_parquet(data_path)
-    elif name.endswith(".csv"):
+    elif suffix == ".csv":
         data = pd.read_csv(data_path)
     else:
         log.error(f"Unrecognized liposome analysis data filetype: {data_path}")
@@ -115,7 +112,7 @@ def load(data_path: str | Path,
         data[TIME_COLUMN] = data[TIMEPOINT_COLUMN] * minutes_per_timepoint
 
     if sample:
-        data = _sample_data(data, sample)
+        data = subsample(data, sample, random_state=random_state)
 
     return data
 
@@ -143,9 +140,9 @@ def _merge_platemap(data: pd.DataFrame,
     return data.merge(platemap, on=WELL_COLUMN)
 
 
-def _sample_data(data: pd.DataFrame,
-                 liposome_count: int = DEFAULT_SAMPLE_COUNT,
-                 by=(WELL_COLUMN,)) -> pd.DataFrame:
+def subsample(data: pd.DataFrame,
+              liposome_count: int = DEFAULT_SAMPLE_COUNT,
+              by=(WELL_COLUMN,), random_state=None) -> pd.DataFrame:
     """Thin ``data`` to about ``liposome_count`` objects in its largest group.
 
     Groups are sampled in proportion to their size, so the relative weight of
@@ -155,12 +152,13 @@ def _sample_data(data: pd.DataFrame,
     if data.empty:
         return data
 
-    sizes = data.groupby(list(by)).size()
+    grouped = data.groupby(list(by))
+    sizes = grouped.size()
     if sizes.max() <= liposome_count:
         return data
 
-    fraction = liposome_count / sizes.max()
-    sample = data.groupby(list(by)).sample(frac=fraction)
+    sample = grouped.sample(frac=liposome_count / sizes.max(),
+                            random_state=random_state)
     return sample.reset_index(drop=True)
 
 
@@ -216,22 +214,6 @@ def intensity_column(data: pd.DataFrame, channel: str | None = None,
             f"the data has {available}"
         )
     return f"Intensity {stat} ({channel})"
-
-
-def _membrane_column(data: pd.DataFrame, stat: str = "Mean") -> str:
-    """The channel that is not the reporter, for a two-channel frame.
-
-    Which channel carries the membrane dye is a property of the acquisition
-    rather than of these measurements, so beyond two channels the caller has
-    to say which one it was.
-    """
-    available = channels(data, stat)
-    if len(available) != 2:
-        raise ValueError(
-            f"Cannot tell which of {available} is the membrane channel; "
-            f"pass membrane='Intensity {stat} (<channel>)'"
-        )
-    return f"Intensity {stat} ({available[1]})"
 
 
 def factor_levels(data: pd.DataFrame, column: str) -> list:
@@ -360,66 +342,114 @@ def _finish(fig, title=None, *, fontsize=11, y=1.02):
     return fig
 
 
-def _shared_legend(fig, axes, title=None):
-    """Replace per-axes legends with one figure legend to the right."""
-    handles, labels = [], []
-    for ax in axes:
-        legend = ax.get_legend()
-        if legend is None:
-            continue
-        if not handles:
-            handles = legend.legend_handles
-            labels = [text.get_text() for text in legend.get_texts()]
-        legend.remove()
-
-    if not handles:
-        return
-
-    # Reserve the right-hand strip of the figure for the legend so it stays on
-    # the canvas even when saved without bbox_inches="tight".
-    fig.tight_layout(rect=(0, 0, 0.9, 1))
-    fig.legend(handles, labels, title=title, loc="center left",
-               bbox_to_anchor=(0.9, 0.5), frameon=False)
-
-
 # Overview plots
 # --------------
 
-def plot_summary(data: pd.DataFrame, value=None, hue=None, time=None,
-                 channel=None, title: str | None = None):
-    """Intensity, object count and size in one three-panel figure."""
+def _intensity_columns(data: pd.DataFrame, channels_asked, stat="Mean"):
+    """``channels_asked`` as intensity columns -- one name, a list, or none.
+
+    A caller may name either a channel (``"Alexa Fluor 647"``) or the column
+    itself (``"Intensity Mean (Alexa Fluor 647)"``); the second is what a
+    frame's own columns look like, so accepting it saves a round trip.
+    """
+    if channels_asked is None:
+        return []
+    if isinstance(channels_asked, str):
+        channels_asked = [channels_asked]
+
+    columns = []
+    for asked in channels_asked:
+        match = INTENSITY_COLUMN.fullmatch(str(asked))
+        column = str(asked) if match else intensity_column(data, asked, stat)
+        if column not in columns:
+            columns.append(column)
+    return columns
+
+
+def plot_summary(data: pd.DataFrame, channels=None, hue=None, facet=None,
+                 time=None, normalize: bool = False,
+                 title: str | None = None):
+    """How many objects there are and how bright they got, over time.
+
+    One panel per metric: the object count, then the median of each channel
+    in ``channels``, which defaults to the reporter alone. Add the
+    segmentation channel to watch the acquisition itself -- a membrane trace
+    that decays is bleaching, and a count that moves means objects drifting
+    out of frame or the segmentation changing its mind. This checks the
+    *acquisition*; for the segmentation itself see
+    :func:`cdk.analysis.cell.segmentation_qc.plot_cell_grid`.
+
+    ``channels`` is one name or a list of them, in the order the panels
+    should read, and takes the place of the ``value`` / ``channel`` pair the
+    single-value plots share -- this is the one plot here drawing several
+    measurements at once, so there is nothing for a singular ``value`` to
+    mean.
+
+    ``normalize`` divides every intensity panel by its condition's earliest
+    timepoint, which turns absolute brightness into fold change and puts
+    channels of different dynamic range on one readable scale. The count is
+    left raw -- a fraction of a baseline count answers a different question.
+
+    The median is taken across objects, not the mean: these populations carry
+    a bright tail that a mean follows and a median does not.
+    """
     hue = hue or label_column(data)
     time = time or time_column(data)
-    value = value or intensity_column(data, channel)
+    columns = _intensity_columns(data, channels) or [intensity_column(data)]
 
-    counts = data.groupby([hue, time])[value].agg("count").reset_index()
-    hue_order = factor_levels(data, hue)
-    palette = factor_palette(data, hue)
+    count_label = "Count of Cells"
 
-    fig, axes = plt.subplots(1, 3, figsize=(18, 6), dpi=FIGURE_DPI)
+    by = _group_by(facet, hue, time)
+    grouped = data.groupby(by)
+    per_group = grouped[columns].median()
+    per_group[count_label] = grouped.size()
+    per_group = per_group.reset_index()
 
-    ax = sns.lineplot(data=data, x=time, y=value, hue=hue,
-                      hue_order=hue_order, palette=palette, ax=axes[0])
-    ax.set_ylabel(value)
-    ax.set_title("Intensity")
+    if normalize:
+        # Normalise to the earliest timepoint of each condition rather than to
+        # whichever row happens to come first.
+        baseline = (
+            per_group.sort_values(time)
+            .groupby(_group_by(facet, hue))[columns].transform("first")
+        )
+        per_group[columns] = per_group[columns] / baseline
 
-    ax = sns.lineplot(data=counts, x=time, y=value, hue=hue,
-                      hue_order=hue_order, palette=palette, ax=axes[1])
-    ax.set_ylabel("Count")
-    ax.set_title("Count")
+    suffix = "\nrelative to its baseline" if normalize else ""
+    labels = {column: f"Median {column}{suffix}" for column in columns}
+    metrics = [count_label] + [labels[column] for column in columns]
 
-    ax = sns.histplot(data=data, x=DIAMETER_COLUMN, hue=hue,
-                      hue_order=hue_order, palette=palette, bins=20,
-                      ax=axes[2])
-    ax.set_xlabel("Diameter (um)")
-    ax.set_ylabel("Count")
-    ax.set_title("Size")
+    summary = per_group.rename(columns=labels).melt(
+        id_vars=by, value_vars=metrics,
+        var_name="Metric", value_name="value",
+    )
 
-    # The three panels share one hue mapping, so a per-panel legend is three
-    # copies of the same key crowding the data. Strip them and draw a single
-    # legend outside the axes instead.
-    _shared_legend(fig, axes, title=hue)
-    return _finish(fig, title)
+    g = sns.relplot(
+        data=summary, x=time, y="value", hue=hue, style=facet, col="Metric",
+        kind="line", palette=factor_palette(per_group, hue),
+        hue_order=factor_levels(per_group, hue),
+        col_order=metrics, linewidth=1.8, height=4.0,
+        aspect=1.2, facet_kws={"sharey": False},
+    )
+
+    # Each panel's y label already says which metric it is, so a title above
+    # it would be the same words twice.
+    g.set_titles("")
+    g.set_axis_labels(time, "")
+    for metric, ax in g.axes_dict.items():
+        ax.set_ylabel(metric)
+        if normalize and metric != count_label:
+            ax.axhline(1.0, color="0.6", lw=0.8, ls=":")
+
+    # The y labels are set after seaborn laid the grid out, so the grid has to
+    # be laid out again -- the two-line one normalising adds is wide enough to
+    # reach into the panel beside it otherwise. The right bound is seaborn's
+    # own: it parked the legend in the strip beyond the last panel, and laying
+    # out into the full width would reclaim that strip and draw the key over
+    # the panel. The top bound is where _finish draws the caption.
+    right = max(ax.get_position().x1 for ax in g.axes.flat)
+    g.figure.tight_layout(rect=(0, 0, right, 0.94))
+    return _finish(g.figure, f"Summary QC, by {hue}" if title is None else title,
+                   fontsize=11, y=1.03)
 
 
 def plot_size(data: pd.DataFrame, timepoints=None, hue=None, time=None,
@@ -533,6 +563,156 @@ def plot_fogplot_compare(data: pd.DataFrame, value=None, hue=None,
     )
     g.set_axis_labels(time, value)
     return _finish(g.figure, title)
+
+
+# Density over time
+# -----------------
+
+def _density_edges(values: pd.Series, bins: int, logy: bool) -> np.ndarray:
+    """Bin edges spanning every object
+    """
+    values = values.to_numpy()
+
+    if not logy:
+        return np.linspace(values.min(), values.max(), bins + 1)
+
+    # Masking copies the column, so only pay for it when something is
+    # actually non-positive -- which on a brightness is the rare case.
+    positive = values > 0
+    dropped = len(values) - int(positive.sum())
+    if dropped:
+        log.warning(
+            "%d of %d objects sit at or below zero and cannot go on a "
+            "logged axis, so they are not in the density. Pass logy=False "
+            "for a measure that reaches zero.", dropped, len(values),
+        )
+        values = values[positive]
+
+    low, high = values.min(), values.max()
+    edges = np.logspace(np.log10(low), np.log10(high), bins + 1)
+    edges[0], edges[-1] = low, np.nextafter(high, np.inf)
+    return edges
+
+
+def _time_edges(times: np.ndarray) -> np.ndarray:
+    """The boundaries between timepoints: midpoints, half a step at each end.
+
+    A density panel is drawn with ``shading="flat"``, which wants one more
+    coordinate than it has cells so that each quad *is* its bin. Telling
+    pcolormesh the timepoints themselves instead makes it invent boundaries
+    halfway between them, which is right for an even run and wrong for one
+    with a gap in it.
+    """
+    if len(times) < 2:
+        return np.array([times[0] - 0.5, times[0] + 0.5], dtype=float)
+    mid = (times[:-1] + times[1:]) / 2
+    return np.concatenate([[times[0] - (mid[0] - times[0])], mid,
+                           [times[-1] + (times[-1] - mid[-1])]])
+
+
+def _stride_timepoints(times: np.ndarray, limit: int) -> np.ndarray:
+    """At most ``limit`` of ``times``, evenly strided.
+
+    Shared because two views need to thin the same axis for two reasons --
+    one to keep dodged clusters separable, one to keep tick labels legible.
+    """
+    return times[::max(1, round(len(times) / limit))]
+
+
+def _density_grids(data: pd.DataFrame, value: str, time: str,
+                   times: np.ndarray, by: list, edges: np.ndarray) -> dict:
+    """One ``(bins, timepoints)`` array per panel, each column summing to 1.
+
+    Cut in one pass over the whole frame rather than per panel: the cut is
+    the expensive part at a few million objects, the edges are shared anyway,
+    and splitting the frame up first to bin the pieces measures slower.
+    """
+    binned = pd.DataFrame({
+        **{key: data[key].to_numpy() for key in by},
+        "t": data[time].to_numpy(),
+        # Objects off the end of the edges come back NaN, which the groupby
+        # below drops for us -- an explicit dropna here is a second pass.
+        "bin": pd.cut(data[value], edges, labels=False,
+                      include_lowest=True).to_numpy(),
+    }, copy=False)
+    counts = binned.groupby(by + ["t", "bin"], observed=True).size()
+
+    grids = {}
+    levels = list(range(len(by)))
+    # Grouped by a scalar level when there is only one, which is both what
+    # FacetGrid indexes a single-factor grid by -- the bare level, not a
+    # one-tuple -- and the spelling pandas does not warn about.
+    for key, group in counts.groupby(level=levels if len(by) > 1 else 0):
+        panel = (
+            group.droplevel(levels).unstack("bin")
+            .reindex(index=times, columns=range(len(edges) - 1), fill_value=0)
+        )
+        totals = panel.sum(axis=1).replace(0, np.nan)
+        grids[key] = panel.div(totals, axis=0).fillna(0).to_numpy().T
+    return grids
+
+
+def plot_density_over_time(data: pd.DataFrame, value=None, hue=None,
+                           facet=None, time=None, channel=None,
+                           bins: int = 60, logy: bool = True,
+                           title: str | None = None):
+    """Per-timepoint normalised density of ``value``, one panel per condition.
+    """
+    hue = hue or label_column(data)
+    time = time or time_column(data)
+    value = value or intensity_column(data, channel)
+
+    times = np.sort(data[time].unique())
+    edges = _density_edges(data[value], bins, logy)
+    by = _group_by(facet, hue)
+    grids = _density_grids(data, value, time, times, by, edges)
+
+    cmap = "magma"
+    gamma = 0.35
+    clip = 0.999
+
+    # One colour scale over every panel: shared axes invite reading one
+    # against the next, which a per-panel ceiling would quietly break.
+    vmax = max((np.quantile(grid, clip) for grid in grids.values()),
+               default=1.0)
+    norm = PowerNorm(gamma=gamma, vmin=0, vmax=vmax)
+
+    # Both orders are passed so that seaborn takes the levels as given. Left
+    # to infer them it walks the whole column, which on a few million objects
+    # is most of the cost of building the grid.
+    g = sns.FacetGrid(
+        data, row=facet, col=hue,
+        col_order=factor_levels(data, hue),
+        row_order=factor_levels(data, facet) if facet else None,
+        height=3.0, aspect=0.9, sharex=True, sharey=True,
+    )
+
+    for key, ax in g.axes_dict.items():
+        if key in grids:
+            ax.pcolormesh(_time_edges(times), edges, grids[key],
+                          cmap=cmap, norm=norm, shading="flat",
+                          rasterized=True)
+        else:
+            ax.set_axis_off()
+
+    # Grid-wide rather than per panel
+    max_ticks = 9
+    g.set(xticks=_stride_timepoints(times, max_ticks))
+    if logy:
+        g.set(yscale="log")
+    g.set_titles(row_template="{row_name}", col_template="{col_name}")
+    g.set_axis_labels(time, value)
+
+    # Built from the scale rather than from whichever panel was drawn last,
+    # so a grid whose every panel is empty still carries its bar.
+    g.figure.colorbar(
+        plt.cm.ScalarMappable(norm=norm, cmap=cmap),
+        ax=list(g.axes.flat), pad=0.02, fraction=0.03,
+        label="fraction of the timepoint",
+    )
+
+    default = f"{value} density over {time}, by {hue}"
+    return _finish(g.figure, default if title is None else title)
 
 
 # Distributions over time
@@ -871,58 +1051,3 @@ def _hexbin_with_slope(data, x, y, color=None, **kwargs):
     ax.plot(xs, slope * xs + intercept, color=_FIT_COLOR, lw=1.6)
     ax.text(0.04, 0.94, f"slope {slope:.2f}   n={len(data):,}",
             transform=ax.transAxes, fontsize=8, color=_FIT_COLOR, va="top")
-
-
-# Acquisition QC
-# --------------
-
-def plot_qc(data: pd.DataFrame, membrane=None, hue=None, facet=None,
-            time=None, title: str | None = None):
-    """Does the membrane channel hold steady, and does the object count?
-
-    This checks the *acquisition*, not the segmentation -- for that see
-    :func:`cdk.analysis.cell.segmentation_qc.plot_cell_grid`. A membrane trace
-    that decays is bleaching; a count that moves means objects are drifting
-    out of frame or the segmentation is changing its mind.
-    """
-    hue = hue or label_column(data)
-    time = time or time_column(data)
-    membrane = membrane or _membrane_column(data)
-
-    by = _group_by(facet, hue, time)
-    per_group = data.groupby(by).agg(
-        membrane=(membrane, "median"), count=(membrane, "size"),
-    ).reset_index()
-
-    # Normalise to the earliest timepoint of each condition rather than to
-    # whichever row happens to come first.
-    baseline = (
-        per_group.sort_values(time)
-        .groupby(_group_by(facet, hue))["membrane"].transform("first")
-    )
-    per_group["membrane"] = per_group["membrane"] / baseline
-
-    membrane_label = f"Median {membrane}\nrelative to its baseline"
-    count_label = "Count of Cells"
-    qc = per_group.rename(
-        columns={"membrane": membrane_label, "count": count_label}
-    ).melt(
-        id_vars=by, value_vars=[membrane_label, count_label],
-        var_name="Metric", value_name="value",
-    )
-
-    g = sns.relplot(
-        data=qc, x=time, y="value", hue=hue, style=facet, col="Metric",
-        kind="line", palette=factor_palette(data, hue),
-        hue_order=factor_levels(data, hue),
-        col_order=[membrane_label, count_label], linewidth=1.8, height=4.0,
-        aspect=1.2, facet_kws={"sharey": False},
-    )
-
-    g.set_titles("")
-    g.set_axis_labels(time, "")
-    for metric, ax in g.axes_dict.items():
-        ax.set_ylabel(metric)
-    g.axes_dict[membrane_label].axhline(1.0, color="0.6", lw=0.8, ls=":")
-    return _finish(g.figure, f"Acquisition QC, by {hue}"
-                   if title is None else title, fontsize=11, y=1.03)

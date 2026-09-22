@@ -1,8 +1,9 @@
 """Tests for the dataset-location handling in ``raw_image_process``.
 
 A dataset is either a local path or a URL, and the two disagree about how the
-store is opened and what the output CSV is called. Segmenting a real plate needs
-a GPU, so only that location handling is covered here.
+store is opened. Segmenting a real plate needs a GPU, so only that location
+handling is covered here. What the output CSV is named is cdk.lib.remote's
+source_name, tested in tests/unit/lib/test_remote.py.
 """
 
 from pathlib import Path
@@ -28,27 +29,6 @@ def test_local_path_is_passed_through_untouched():
     path = Path("plate.zarr")
 
     assert rip._as_store(path) is path
-
-
-# Naming the output CSV
-# ---------------------
-
-def test_url_names_the_csv_after_its_last_segment():
-    # Not the whole URL: that would be a nested relative path whose parent
-    # directories do not exist, and the CSV write would fail.
-    assert rip._dataset_name(URL) == "plate_2026-08-26.zarr"
-
-
-def test_url_query_string_is_not_part_of_the_name():
-    assert rip._dataset_name(URL + "?token=abc") == "plate_2026-08-26.zarr"
-
-
-def test_local_path_is_named_after_the_directory():
-    assert rip._dataset_name(Path("/data/runs/plate.zarr")) == "plate.zarr"
-
-
-def test_local_path_given_as_a_string_is_named_the_same_way():
-    assert rip._dataset_name("/data/runs/plate.zarr") == "plate.zarr"
 
 
 # Writing labels back

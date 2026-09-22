@@ -4,9 +4,13 @@ Module for loading data from a microplate reader.
 Loading data
 ------------
 Use load_platereader_data() to load a file — the loader is chosen automatically
-from the file extension:
+from the file extension. The file may be local or a URL:
 
-    # TODO: add example here
+    result = load_platereader_data("20260604-biotek-cdk.txt")
+    result = load_platereader_data(
+        "https://data.bnext.bio/20260604-biotek-cdk.txt",
+        platemap_file="https://data.bnext.bio/platemap.csv",
+    )
 
 Pass platereader= to override the loader explicitly:
 
@@ -31,6 +35,7 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 
+from cdk.lib.remote import source_suffix
 from .result import PlateReaderResult
 from .base import PlateReaderLoader, plate_loader, _REGISTRY, _EXT_REGISTRY
 from ..platemap import load_platemap
@@ -43,23 +48,25 @@ def load_platereader_data(
     platemap_file: Path | str | None = None,
     platereader: str | None = None,
 ) -> PlateReaderResult:
-    """Load a plate reader file, auto-detecting the loader from the file extension.
+    """Load a plate reader file or URL, auto-detecting the loader from the extension.
 
     Args:
-        data_file: Path to the plate reader data file.
-        platemap_file: Optional path to a platemap file. When provided the platemap
-            is loaded, validated, and merged into each result's data on ``Well``.
-            The platemap is also stored on each returned ``PlateReaderResult``.
+        data_file: Path to the plate reader data file, or a URL pointing at one
+            (``http``/``https``). The extension used to pick the loader comes from
+            the URL's path, so a query string does not confuse it.
+        platemap_file: Optional path (or URL) to a platemap file. When provided the
+            platemap is loaded, validated, and merged into each result's data on
+            ``Well``. The platemap is also stored on each returned
+            ``PlateReaderResult``.
         platereader: Optional loader name override (e.g. ``"biotek"``). If omitted,
             the loader is chosen from the data file extension.
     """
-    data_file = Path(data_file)
     if platereader is not None:
         if platereader not in _REGISTRY:
             raise ValueError(f"Unknown plate reader loader {platereader!r}. Available: {list(_REGISTRY)}")
         result = _REGISTRY[platereader].load(data_file)
     else:
-        ext = data_file.suffix.lower()
+        ext = source_suffix(data_file)
         name = _EXT_REGISTRY.get(ext)
         if name is None:
             raise ValueError( 
