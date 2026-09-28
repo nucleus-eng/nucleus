@@ -1,6 +1,7 @@
 from enum import StrEnum
 from ..platemap import PlatemapColumn
 
+
 class MetadataColumn(StrEnum):
     READER_TYPE = "Reader Type"
     READER_ID = "Reader ID"
@@ -30,6 +31,7 @@ class PlateReaderDataColumn(StrEnum):
     DATA_BLANKED = "Data_blanked"
     DATA_NORMALIZED = "Data_normalized"
     DATA_RATIO = "Data_ratio"
+    DATA_STANDARDIZED = "Data_standardized"
     READ = "Read"
     TIME = "Time"
     TEMPERATURE = "Temperature"
@@ -41,6 +43,12 @@ class ReadModality(StrEnum):
     FLUORESCENCE = "Fluorescence"
     ABSORBANCE = "Absorbance"
     LUMINESCENCE = "Luminescence"
+
+
+class PlateReaderDataFormat(StrEnum):
+    KINETIC = "kinetic"
+    ENDPOINT = "endpoint"
+    SPECTRUM = "spectrum"
 
 
 DEFAULT_Y_LABELS: dict = {
@@ -169,3 +177,79 @@ def reorder_columns(df):
     ordered = [c for c in COLUMN_DISPLAY_ORDER if c in df.columns]
     rest = [c for c in df.columns if c not in set(COLUMN_DISPLAY_ORDER)]
     return df[ordered + rest]
+
+
+# The columns identifying a single measurement series: which session, which
+# instrument, which experiment, which well, which read. Reference-based
+# transforms group by these, so a reference is never pooled across plates or
+# sessions; the ratio contracts the Read axis out of them, and the reference
+# averages the Well axis out. Each is used only when present in df.
+#
+# Flattened to plain strings so the tuple reads in a tooltip where it appears
+# as a literal default. Safe because a StrEnum member hashes identically to
+# its value -- sets, dict keys, `in`, column lookup and groupby all behave
+# the same -- and nothing compares these by identity or isinstance.
+ID_COLUMNS = tuple(
+    str(c)
+    for c in (
+        MetadataColumn.DATE,
+        MetadataColumn.READER_ID,
+        PlatemapColumn.DATE,
+        PlatemapColumn.EXPERIMENT,
+        PlatemapColumn.WELL,
+        PlateReaderDataColumn.READ,
+    )
+)
+
+
+def spectrum_columns(df) -> list[str]:
+    """The swept-wavelength column(s) of a frame.
+
+    Returns whichever of the Emission / Excitation / Absorbance wavelength
+    columns are present AND take more than one value, since a single-
+    wavelength fluorescence read carries a constant Emission column and is
+    not a spectrum. That filter is load-bearing: infer_format treats a
+    non-empty result as its test for SPECTRUM.
+    """
+    candidates = [
+        PlateReaderDataColumn.EMISSION,
+        PlateReaderDataColumn.EXCITATION,
+        PlateReaderDataColumn.ABSORBANCE_WV,
+    ]
+    return [c for c in candidates if c in df.columns and df[c].nunique() > 1]
+
+
+def x_column(df) -> str | None:
+    """The column the measurement varies along.
+
+    Wavelength for a spectrum, Time for a kinetic run, None for an endpoint,
+    which has no x axis. The same order infer_format tests in, because it is
+    the same question asked of the columns rather than of the label: a frame
+    carrying both a swept wavelength and a Time column is a spectrum whose
+    acquisition happened to be timestamped.
+
+    Named for the house pattern -- label_column, time_column and
+    intensity_column all take a frame, pick one column among candidates by a
+    heuristic and return its name -- and deliberately not named for what a
+    caller does with it, since "ordering column" fits the ratio and misleads
+    in plotting.
+    """
+    swept = spectrum_columns(df)
+    if swept:
+        return swept[0]
+    if PlateReaderDataColumn.TIME in df.columns:
+        return PlateReaderDataColumn.TIME
+    return None
+
+
+def infer_format(df) -> PlateReaderDataFormat:
+    """Infer PlateReaderDataFormat from DataFrame columns.
+
+    SPECTRUM if wavelength columns are present, KINETIC if a Time column is
+    present, ENDPOINT otherwise.
+    """
+    if spectrum_columns(df):
+        return PlateReaderDataFormat.SPECTRUM
+    if PlateReaderDataColumn.TIME in df.columns:
+        return PlateReaderDataFormat.KINETIC
+    return PlateReaderDataFormat.ENDPOINT

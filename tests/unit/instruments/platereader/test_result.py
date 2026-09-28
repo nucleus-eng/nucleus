@@ -1,17 +1,16 @@
 # tests/unit/instruments/platereader/test_result.py
-"""Tests for the PlateReaderResult / PlateReaderData container API:
+"""Tests for the PlateReaderResult container API:
 
-  * block concatenation (``PlateReaderResult.take`` / ``_concat``),
-  * boolean-mask row selection (``PlateReaderData.__getitem__``),
-  * keyword row selection (``PlateReaderData.select``),
-  * explicit non-iterability.
+  * block concatenation (``take``, which delegates to ``PlateReaderData._concat``),
+  * block selection by modality and by index list,
+  * plate lookup (``.plate``) by index and by plate ID,
+  * ``len`` / ``repr`` and the key-type guards.
 
-Transform-pipeline behavior (blank/normalize/fit/view) lives in
-``test_pipeline.py``; this module covers the plain data-container surface.
+Row-level behavior on a single block -- merge, selection, format inference --
+is covered in ``test_data.py``, mirroring the src split of ``result.py`` and
+``data.py``. Transform-pipeline behavior (blank/normalize/fit/view) lives in
+``test_pipeline.py``.
 """
-import dataclasses
-
-import pytest
 
 
 def test_take_concatenates_blocks_with_uniform_lineage(tmp_path):
@@ -110,9 +109,7 @@ def test_take_kinetic_merges_differing_optional_columns_without_warning(
         source_file=tmp_path / "x.txt",
     )
 
-    with caplog.at_level(
-        "WARNING", logger="cdk.instruments.platereader.result"
-    ):
+    with caplog.at_level("WARNING", logger="cdk.instruments.platereader.data"):
         merged = result.take("kinetic")
 
     assert not any(
@@ -170,9 +167,7 @@ def test_take_warns_instead_of_raising_when_required_columns_differ(
         source_file=tmp_path / "x.txt",
     )
 
-    with caplog.at_level(
-        "WARNING", logger="cdk.instruments.platereader.result"
-    ):
+    with caplog.at_level("WARNING", logger="cdk.instruments.platereader.data"):
         merged = result.take()
 
     assert any(
@@ -181,148 +176,173 @@ def test_take_warns_instead_of_raising_when_required_columns_differ(
     assert len(merged) == 4
 
 
-# --- Block merge: PlateReaderData.__or__ ----------------------------------
+# --- Block/plate selection: take(modality=), take([i]), .plate ------------
+
+# These cover the PlateReaderResult surface that nothing in the repo calls:
+# take()'s modality filter and index-list branch, its empty-selection guard,
+# and the whole _PlateAccessor. A missing ReadModality import here raised
+# NameError on every take(modality=...) call while the suite stayed green.
 
 
-def _endpoint_block(read):
-    """Two-row Fluorescence endpoint block for merge tests."""
+def _multi_plate_result(tmp_path):
+    """Three raw blocks over two plates, mixing Fluorescence and Absorbance.
+
+    plate 0: GFP (fluorescence), OD600 (absorbance)
+    plate 1: GFP (fluorescence)
+    """
     import pandas as pd
 
     from cdk.instruments.platereader import (
         PlateReaderData,
         PlateReaderDataFormat,
+        PlateReaderResult,
     )
+    from cdk.instruments.platereader.constants import (
+        MetadataColumn,
+        PlateReaderDataColumn,
+    )
+
+    def block(read, modality):
+        df = pd.DataFrame(
+            {
+                PlateReaderDataColumn.WELL: ["A1", "A2"],
+                PlateReaderDataColumn.DATA: [1.0, 2.0],
+                PlateReaderDataColumn.READ: [read, read],
+                PlateReaderDataColumn.READ_MODALITY: [modality] * 2,
+                "Name": ["S1", "S2"],
+            }
+        )
+        return PlateReaderData.create_from_data(
+            df,
+            metadata_columns=[PlateReaderDataColumn.READ_MODALITY],
+            format=PlateReaderDataFormat.ENDPOINT,
+        )
+
+    return PlateReaderResult(
+        data=[
+            block("GFP", "Fluorescence"),
+            block("OD600", "Absorbance"),
+            block("GFP", "Fluorescence"),
+        ],
+        _plates=[0, 0, 1],
+        metadata=pd.DataFrame({MetadataColumn.PLATE_ID: ["P1", "P2"]}),
+        source_file=tmp_path / "x.txt",
+    )
+
+
+def test_take_modality_accepts_str(tmp_path):
     from cdk.instruments.platereader.constants import PlateReaderDataColumn
 
-    df = pd.DataFrame(
-        {
-            PlateReaderDataColumn.WELL: ["A1", "A2"],
-            PlateReaderDataColumn.DATA: [1.0, 2.0],
-            PlateReaderDataColumn.READ: [read, read],
-            PlateReaderDataColumn.READ_MODALITY: ["Fluorescence"] * 2,
-            "Name": ["S1", "S2"],
-        }
-    )
-    return PlateReaderData.create_from_data(
-        df,
-        metadata_columns=[PlateReaderDataColumn.READ_MODALITY],
-        format=PlateReaderDataFormat.ENDPOINT,
-    )
+    merged = _multi_plate_result(tmp_path).take(modality="Fluorescence")
+
+    # Both GFP blocks, neither OD600 row.
+    assert len(merged) == 4
+    assert set(merged.data[PlateReaderDataColumn.READ]) == {"GFP"}
 
 
-def test_or_operator_delegates_to_concat():
-    # __or__ is the 2-block convenience form of _concat: identical result.
-    # Pinning equality covers every merge semantic (lineage, columns, format)
-    # transitively -- __or__ carries no merge logic of its own.
-    from cdk.instruments.platereader import PlateReaderData
+def test_take_modality_accepts_enum(tmp_path):
+    """ReadModality is a StrEnum, so the enum form takes the same
+    isinstance(modality, str) branch as the string form -- there is no call
+    shape that skips it."""
+    from cdk.instruments.platereader.constants import ReadModality
 
-    a, b = _endpoint_block("GFP"), _endpoint_block("RFP")
-    assert (a | b) == PlateReaderData._concat([a, b])
+    result = _multi_plate_result(tmp_path)
+    by_enum = result.take(modality=ReadModality.FLUORESCENCE)
+    by_str = result.take(modality="Fluorescence")
 
-
-def test_or_operator_non_platereaderdata_raises(kinetic_data):
-    # The one branch delegation doesn't reach: __or__ returns NotImplemented
-    # for a foreign operand, so Python raises TypeError.
-    with pytest.raises(TypeError):
-        _ = kinetic_data | 5
+    assert len(by_enum) == len(by_str) == 4
+    assert by_enum.data.equals(by_str.data)
 
 
-# --- Row selection: __getitem__ (boolean mask) and select() ---------------
+def test_take_index_list_selects_those_blocks(tmp_path):
+    from cdk.instruments.platereader.constants import PlateReaderDataColumn
+
+    merged = _multi_plate_result(tmp_path).take([0, 2])
+
+    assert len(merged) == 4
+    assert set(merged.data[PlateReaderDataColumn.READ]) == {"GFP"}
 
 
-def test_getitem_boolean_mask_returns_platereaderdata(kinetic_data):
-    mask = kinetic_data.data["Type"] == "Standard"
-    sub = kinetic_data[mask]
-    assert isinstance(sub, type(kinetic_data))
-    assert set(sub.data["Type"].unique()) == {"Standard"}
-    # Format, lineage, and metadata partition are preserved; index is reset.
-    assert sub.format == kinetic_data.format
-    assert sub.lineage == kinetic_data.lineage
-    assert sub.metadata_columns == kinetic_data.metadata_columns
-    assert list(sub.data.index) == list(range(len(sub)))
+def test_take_no_matching_blocks_raises(tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError, match="No blocks found"):
+        _multi_plate_result(tmp_path).take(modality="Luminescence")
 
 
-def test_getitem_slice_returns_platereaderdata(kinetic_data):
-    sub = kinetic_data[0:5]
-    assert isinstance(sub, type(kinetic_data))
-    assert len(sub) == 5
+def test_plate_accessor_by_index(tmp_path):
+    from cdk.instruments.platereader import PlateReaderResult
+
+    plate0 = _multi_plate_result(tmp_path).plate[0]
+
+    assert isinstance(plate0, PlateReaderResult)
+    assert len(plate0) == 2  # GFP + OD600
 
 
-@pytest.mark.parametrize("key", ["Type", ["Type", "Name"], 0])
-def test_getitem_label_or_int_key_raises(kinetic_data, key):
-    # Column/positional access must go through `.data`, not `[...]`.
-    with pytest.raises(TypeError):
-        kinetic_data[key]
+def test_plate_accessor_by_plate_id(tmp_path):
+    from cdk.instruments.platereader.constants import PlateReaderDataColumn
+
+    plate1 = _multi_plate_result(tmp_path).plate["P2"]
+
+    assert len(plate1) == 1
+    assert set(plate1[0].data[PlateReaderDataColumn.READ]) == {"GFP"}
 
 
-def test_getitem_empty_selection_raises(kinetic_data):
-    mask = kinetic_data.data["Type"] == "Nonexistent"
-    with pytest.raises(ValueError):
-        kinetic_data[mask]
+def test_plate_accessor_unknown_plate_id_raises(tmp_path):
+    import pytest
 
-
-def test_platereaderdata_is_not_iterable(kinetic_data):
-    # `__iter__ = None` -> clean TypeError instead of the old broken
-    # pseudo-iteration (prd[0] -> KeyError).
-    with pytest.raises(TypeError):
-        iter(kinetic_data)
-    with pytest.raises(TypeError):
-        list(kinetic_data)
-
-
-def test_select_scalar_field_equality(kinetic_data):
-    sub = kinetic_data.select(type="Standard")
-    assert isinstance(sub, type(kinetic_data))
-    assert set(sub.data["Type"].unique()) == {"Standard"}
-
-
-def test_select_list_field_is_membership(kinetic_data):
-    sub = kinetic_data.select(name=["S1", "S2"])
-    assert set(sub.data["Name"].unique()) == {"S1", "S2"}
-
-
-def test_select_multiple_fields_are_anded(kinetic_data):
-    sub = kinetic_data.select(type="Sample", name="S1")
-    assert set(sub.data["Type"].unique()) == {"Sample"}
-    assert set(sub.data["Name"].unique()) == {"S1"}
-
-
-def test_select_modality_accepts_str(kinetic_data):
-    # Whole fixture is Fluorescence, so this selects everything.
-    sub = kinetic_data.select(modality="Fluorescence")
-    assert len(sub) == len(kinetic_data)
-
-
-def test_select_no_fields_raises(kinetic_data):
-    with pytest.raises(TypeError):
-        kinetic_data.select()
-
-
-def test_select_explicit_none_is_not_provided(kinetic_data):
-    # A field left as None counts as "not provided", so an all-None call is
-    # the same as no fields.
-    with pytest.raises(TypeError):
-        kinetic_data.select(well=None)
-
-
-def test_select_unknown_field_raises(kinetic_data):
-    with pytest.raises(TypeError):
-        kinetic_data.select(colour="blue")
-
-
-def test_select_bad_modality_raises(kinetic_data):
-    with pytest.raises(ValueError):
-        kinetic_data.select(modality="Flourescence")
-
-
-def test_select_no_match_raises(kinetic_data):
-    with pytest.raises(ValueError):
-        kinetic_data.select(type="Nonexistent")
-
-
-def test_select_missing_column_raises(kinetic_data):
-    bare = dataclasses.replace(
-        kinetic_data, data=kinetic_data.data.drop(columns=["Type"])
-    )
     with pytest.raises(KeyError):
-        bare.select(type="Standard")
+        _multi_plate_result(tmp_path).plate["nope"]
+
+
+def test_plate_accessor_bad_key_type_raises(tmp_path):
+    import pytest
+
+    with pytest.raises(TypeError, match="plate key must be int or str"):
+        _multi_plate_result(tmp_path).plate[1.5]
+
+
+def test_result_len_and_repr(tmp_path):
+    result = _multi_plate_result(tmp_path)
+
+    assert len(result) == 3
+    text = repr(result)
+    assert "3 blocks" in text
+    # __repr__ labels each block with the plate it came from.
+    assert "P1" in text and "P2" in text
+
+
+def test_plate_accessor_index_with_no_blocks_raises(tmp_path):
+    """An in-range-looking int that no block belongs to is still a miss."""
+    import pytest
+
+    with pytest.raises(KeyError):
+        _multi_plate_result(tmp_path).plate[99]
+
+
+def test_result_getitem_bad_key_type_raises(tmp_path):
+    import pytest
+
+    with pytest.raises(TypeError, match="indices must be integers or slices"):
+        _multi_plate_result(tmp_path)[1.5]
+
+
+def test_take_modality_skips_blocks_without_the_column(tmp_path):
+    """A block carrying no Read Modality column cannot match a modality
+    filter, so it is skipped rather than raising."""
+    import dataclasses
+
+    from cdk.instruments.platereader.constants import PlateReaderDataColumn
+
+    result = _multi_plate_result(tmp_path)
+    bare = result.data[0]
+    bare = dataclasses.replace(
+        bare,
+        data=bare.data.drop(columns=[PlateReaderDataColumn.READ_MODALITY]),
+    )
+    result = dataclasses.replace(result, data=[bare, *result.data[1:]])
+
+    merged = result.take(modality="Fluorescence")
+
+    # Only the plate-1 GFP block survives; the stripped block is skipped.
+    assert len(merged) == 2

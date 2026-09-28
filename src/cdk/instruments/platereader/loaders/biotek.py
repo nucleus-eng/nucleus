@@ -80,7 +80,9 @@ import pandas as pd
 
 from cdk.lib.remote import as_source, open_binary, read_text, source_suffix
 from ..base import PlateReaderLoader, plate_loader
-from ..result import PlateReaderResult, PlateReaderData, PlateReaderDataFormat
+from ..constants import PlateReaderDataFormat
+from ..data import PlateReaderData
+from ..result import PlateReaderResult
 from ..constants import (
     MetadataColumn,
     PlateReaderDataColumn,

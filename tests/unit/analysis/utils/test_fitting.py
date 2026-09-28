@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from cdk.analysis.utils.fitting import (
@@ -132,7 +133,7 @@ def test_sigmoid_drift_offset_recovers_baseline():
 
 def test_offset_kinetics_steady_state_includes_baseline():
     import pandas as pd
-    from cdk.analysis.cytosol.analysis import kinetic_analysis_per_well
+    from cdk.analysis.utils.kinetics import kinetic_analysis_per_well
     from cdk.instruments.platereader.constants import (
         PlateReaderDataColumn as P,
         KineticOutput as K,
@@ -157,3 +158,86 @@ def test_offset_kinetics_steady_state_includes_baseline():
     )
     # Steady-state LEVEL sits on the baseline (~6 + 0.95*2 ≈ 7.9), not ~1.9.
     assert out[K.STEADY_STATE] > 6.0
+
+
+# --- fit_standard_curve ------------------------------------------------
+
+
+def _standards_df():
+    """Five standards on a clean y = 2x line, plus an unknown."""
+    import numpy as np
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "Name": ["Standard"] * 5 + ["S1"],
+            "conc": [0.0, 1.0, 2.0, 3.0, 4.0, np.nan],
+            "Data": [0.0, 2.0, 4.0, 6.0, 8.0, 3.3],
+        }
+    )
+
+
+def test_fit_standard_curve_recovers_a_known_line():
+    from cdk.analysis.utils.fitting import fit_standard_curve
+
+    result = fit_standard_curve(
+        _standards_df(), known="conc", data_column="Data"
+    )
+
+    assert result.success
+    assert dict(zip(result.param_names, result.params))[
+        "slope"
+    ] == pytest.approx(2.0)
+    assert result.r_squared == pytest.approx(1.0)
+
+
+def test_fit_standard_curve_ignores_rows_without_a_known_value():
+    """The unknown row has a NaN concentration: that is what makes it not a
+    standard. Including it would poison the fit rather than being ignored."""
+    from cdk.analysis.utils.fitting import fit_standard_curve
+
+    result = fit_standard_curve(
+        _standards_df(), known="conc", data_column="Data"
+    )
+
+    assert not any(pd.isna(p) for p in result.params)
+    assert result.r_squared == pytest.approx(1.0)
+
+
+def test_fit_standard_curve_needs_no_name_column():
+    """The known column picks the rows, so nothing names them -- and the
+    standards may each carry their own Name."""
+    from cdk.analysis.utils.fitting import fit_standard_curve
+
+    df = _standards_df().drop(columns=["Name"])
+    result = fit_standard_curve(df, "conc", data_column="Data")
+
+    assert result.r_squared == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "df_edit,kwargs,match",
+    [
+        (None, {"known": "nope"}, "No 'nope' column to read known values"),
+        (None, {"data_column": "nope"}, "Data column 'nope' not present"),
+        (
+            lambda df: df.assign(conc=np.nan),
+            {},
+            "Column 'conc' has no values; fill it in",
+        ),
+        (
+            lambda df: df.assign(Data=df["Data"].where(df["conc"] != 2.0)),
+            {},
+            "1 standard row\\(s\\) have no 'Data' value",
+        ),
+    ],
+)
+def test_fit_standard_curve_errors_name_the_problem(df_edit, kwargs, match):
+    from cdk.analysis.utils.fitting import fit_standard_curve
+
+    df = _standards_df()
+    if df_edit is not None:
+        df = df_edit(df)
+    call = {"known": "conc", "data_column": "Data", **kwargs}
+    with pytest.raises(ValueError, match=match):
+        fit_standard_curve(df, **call)

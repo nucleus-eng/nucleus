@@ -1,0 +1,21 @@
+Date	Experiment Name	Well	Name	Type	[Fluorescein] (uM)	PMix ID	[PMix] (mg/mL)	Ribosome ID	[Ribosome] (uM)	SMS ID	tRNA ID	[tRNA] (ug/uL)	DNA ID	[DNA] (ng/uL)	PMix Vol (uL)	Ribosome Vol (uL)	SMS Vol (uL)	tRNA Vol (uL)	DNA Vol (uL)	RNase Inhib Vol (uL)	Water vol (uL)	NDK (AR-1361) ID	[NDK (AR-1361)] (µg/mL)	NDK (AR-1361) Vol (uL)	NDK (AR-1245) ID	[NDK (AR-1245)] (µg/mL)	NDK (AR-1245) Vol (uL)	NDK (AR-756) ID	[NDK (AR-756)] (µg/mL)	NDK (AR-756) Vol (uL)	Rxn Volume (uL)	Tag/Notes
+2026-09-08	20260904-SMix-AR-1357	B10	SMix (AR-1357)	Sample		AR-1333	15	AR-1076	9.73	AR-1357	AR-1155	35.16	AR-1028	111	1.2	1.8	3.0	1.0	0.5	0.5	2.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	D10	SMix (AR-1357)	Sample		AR-1333	15	AR-1076	9.73	AR-1357	AR-1155	35.16	AR-1028	111	1.2	1.8	3.0	1.0	0.5	0.5	2.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	F10	SMix (AR-1357)	Sample		AR-1333	15	AR-1076	9.73	AR-1357	AR-1155	35.16	AR-1028	111	1.2	1.8	3.0	1.0	0.5	0.5	2.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	B12	SMix (AR-1238) Rxn Control	Sample		AR-1333	15	AR-1076	9.73	AR-1238	AR-1155	35.16	AR-1028	111	1.2	1.8	3.0	1.0	0.5	0.5	2.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	D12	SMix (AR-1238) Rxn Control	Sample		AR-1333	15	AR-1076	9.73	AR-1238	AR-1155	35.16	AR-1028	111	1.2	1.8	3.0	1.0	0.5	0.5	2.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	F12	SMix (AR-1238) Rxn Control	Sample		AR-1333	15	AR-1076	9.73	AR-1238	AR-1155	35.16	AR-1028	111	1.2	1.8	3.0	1.0	0.5	0.5	2.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	B14	Positive Control	Positive Control		NEB Sol B				NEB Sol A			AR-1028	111	3.0	0.0	4.0	0.0	0.5	0.5	2.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	D14	Positive Control	Positive Control		NEB Sol B				NEB Sol A			AR-1028	111	3.0	0.0	4.0	0.0	0.5	0.5	2.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	F14	Positive Control	Positive Control		NEB Sol B				NEB Sol A			AR-1028	111	3.0	0.0	4.0	0.0	0.5	0.5	2.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	B16	1 uM Fluorescein Standard (AR-910)	Standard		AR-910									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	D16	1 uM Fluorescein Standard (AR-910)	Standard		AR-910									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	F16	1 uM Fluorescein Standard (AR-910)	Standard		AR-910									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	H2	0 uM Fluorescein Standard	Standard	0	AR-1322									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	H10	0 uM Fluorescein Standard	Standard	0	AR-1322									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	H4	0.5 uM Fluorescein Standard	Standard	0.5	AR-1324									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	H12	0.5 uM Fluorescein Standard	Standard	0.5	AR-1324									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	H6	1 uM Fluorescein Standard	Standard	1	AR-1325									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	H14	1 uM Fluorescein Standard	Standard	1	AR-1325									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	H8	2 uM Fluorescein Standard	Standard	2	AR-1326									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
+2026-09-08	20260904-SMix-AR-1357	H16	2 uM Fluorescein Standard	Standard	2	AR-1326									0.0	0.0	0.0	0.0	0.0	0.0	0.0										10.0	MFG-QC-SMix
