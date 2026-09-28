@@ -142,6 +142,29 @@ def test_blank_subtracts_and_records_lineage(kinetic_data):
     )
 
 
+def test_method_defaults_reach_the_reference_core(kinetic_data):
+    """The "all six defaults must move together" hazard.
+
+    group_by flows .blank() -> blank_data -> compute_reference_values. If one
+    signature in that chain kept group_by=None while the innermost became an
+    explicit default, every call through it would silently run UNGROUPED,
+    pooling references across plates -- and on single-plate test data the
+    resulting values would be identical, so nothing else would notice. The
+    lineage records the resolved group_by, which makes it visible.
+    """
+    from cdk.instruments.platereader.constants import ID_COLUMNS
+
+    blanked = kinetic_data.blank("Blank")
+    normalized = kinetic_data.normalize("Fluorescein")
+
+    assert blanked.lineage[0].params["group_by"] == ID_COLUMNS
+    assert normalized.lineage[0].params["group_by"] == ID_COLUMNS
+    # The method form of the reference itself resolves the same unit.
+    ref = kinetic_data.compute_reference_values("Fluorescein")
+    assert "Well" not in list(ref.index.names)
+    assert "Experiment" in list(ref.index.names)
+
+
 def test_blank_missing_reference_raises(kinetic_data):
     with pytest.raises(ValueError, match="Nonexistent"):
         kinetic_data.blank("Nonexistent")
@@ -188,7 +211,7 @@ def test_normalize_on_spectrum_raises(endpoint_data):
 
 
 def test_normalize_data_to_standards_delegates(kinetic_data):
-    from cdk.analysis.cytosol.analysis import normalize_data_to_standards
+    from cdk.analysis.cytosol.reference import normalize_data_to_standards
 
     out = normalize_data_to_standards(kinetic_data.data, "Fluorescein")
     assert isinstance(out, pd.DataFrame)
@@ -370,13 +393,38 @@ def test_plot_curves_label_uses_normalized_column(kinetic_data):
     import matplotlib
 
     matplotlib.use("Agg")
-    from cdk.analysis.cytosol.analysis import plot_curves
+    from cdk.analysis.cytosol.plotting import plot_data
 
     normalized = kinetic_data.normalize("Fluorescein")
-    g = plot_curves(normalized.data, y=normalized.active_data_column)
+    g = plot_data(normalized.data, y=normalized.active_data_column)
     # y-axis label is "Normalized" when y is the DATA_NORMALIZED column.
     label = g.axes.flatten()[0].get_ylabel()
     assert "Normalized" in label
+
+
+def test_plot_curves_accepts_format_as_string(kinetic_data):
+    """`format=` is a documented public override; a plain string must select
+    the same branch as the enum member.
+
+    PlateReaderDataFormat was a bare Enum, so `format="kinetic"` compared
+    False against every member and silently fell through to the endpoint
+    bar-chart branch. StrEnum makes the two equivalent.
+    """
+    from unittest import mock
+
+    from cdk.analysis.cytosol.plotting import plot_data
+    from cdk.instruments.platereader import PlateReaderDataFormat
+
+    assert PlateReaderDataFormat.KINETIC == "kinetic"
+
+    for fmt in ("kinetic", PlateReaderDataFormat.KINETIC):
+        with (
+            mock.patch("cdk.viz.plotting.plot_curves") as curves,
+            mock.patch("cdk.viz.plotting.plot_bars") as bars,
+        ):
+            plot_data(kinetic_data.data, format=fmt)
+        assert curves.called, f"format={fmt!r} did not dispatch to plot_curves"
+        assert not bars.called, f"format={fmt!r} fell through to plot_bars"
 
 
 def test_kinetic_analysis_emits_flat_canonical_columns(kinetic_data):

@@ -16,6 +16,16 @@ class FitResult:
     r_squared: float
     success: bool
 
+    def __repr__(self) -> str:
+        params_str = ", ".join(
+            f"{name}={val:.4g}"
+            for name, val in zip(self.param_names, self.params)
+        )
+        return (
+            f"FitResult({self.function_name}, [{params_str}], "
+            f"r²={self.r_squared:.4f}, success={self.success})"
+        )
+
 
 def _sigmoid(t, L, k, t0):
     return L / (1 + np.exp(-k * (t - t0)))
@@ -146,11 +156,13 @@ def fit_sigmoid(
 
 
 class CalibrationModel(ABC):
-    """A fittable, invertible standard-curve model (spec §4.5).
+    """A fittable, invertible calibration model.
 
-    Bundles fit + forward + inverse so they stay consistent. Sits beside the
-    sigmoid fitting path and reuses FitResult; knows nothing about
-    PlateReaderData, lineage, or units.
+    The relation a standard curve fits: bundles fit + forward + inverse so
+    they stay consistent. "Calibration" is the math -- numbers in, numbers
+    out; a "standard curve" is one of these fitted to the standard wells.
+    Sits beside the sigmoid fitting path and reuses FitResult; knows nothing
+    about PlateReaderData, lineage, or units.
     """
 
     param_names: list[str]
@@ -192,3 +204,41 @@ class LinearCalibration(CalibrationModel):
 CALIBRATION_MODELS: dict[str, CalibrationModel] = {
     "linear": LinearCalibration()
 }
+
+
+def fit_standard_curve(
+    df,
+    known: str,
+    *,
+    data_column: str,
+    model: str = "linear",
+) -> FitResult:
+    """Fit a standard curve over the rows with a value in ``known``.
+
+    Generic over frames: it needs only a column of known concentrations and
+    a column of measured values. The known column also chooses the rows --
+    a row without a known value is not a standard. Knows nothing about
+    plate readers, lineage or units -- the caller decides which measurement
+    column to fit and what the result means.
+    """
+    calibration = CALIBRATION_MODELS[model]
+    if known not in df.columns:
+        raise ValueError(f"No {known!r} column to read known values from.")
+    if data_column not in df.columns:
+        raise ValueError(f"Data column {data_column!r} not present.")
+    standards = df[df[known].notna()]
+    if standards.empty:
+        raise ValueError(
+            f"Column {known!r} has no values; fill it in for the standard "
+            "wells."
+        )
+    unread = int(standards[data_column].isna().sum())
+    if unread:
+        raise ValueError(
+            f"{unread} standard row(s) have no {data_column!r} value; drop "
+            "them before fitting."
+        )
+    return calibration.fit(
+        standards[known].to_numpy(dtype=float),
+        standards[data_column].to_numpy(dtype=float),
+    )

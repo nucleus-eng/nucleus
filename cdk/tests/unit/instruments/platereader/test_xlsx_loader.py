@@ -78,7 +78,7 @@ def test_procedure_details_gets_blank_line_after():
 def test_grid_block_reattaches_last_label_and_strips_leading_col():
     # 3 data columns so the grid header survives the <3-cell padding filter
     # (real Gen5 grids have 12 well-columns; a 2-col header would be dropped
-    # as padding per xlsx-loader-design.md §4).
+    # as padding).
     rows = [
         _cells(["Results"]),
         _cells(["", "", "1", "2", "3"]),  # grid header (blank first cell)

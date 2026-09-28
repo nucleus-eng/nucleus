@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 _MAX_TIME_TICKS = 6
 
+
 def plot_curves(
     data: pd.DataFrame,
     x: str,
@@ -226,7 +227,7 @@ def _plot_fit_panel(
     maxV_time = kin[K.MAX_VELOCITY_TIME]
     if not pd.isna(maxV) and not pd.isna(maxV_time) and len(params):
         anchor_y = params[0] / 2.0
-        if fit_function_name == 'sigmoid_drift_offset':
+        if fit_function_name == "sigmoid_drift_offset":
             anchor_y += params[-1]
         tangent = (
             maxV * (data[x] - maxV_time).dt.total_seconds() / 3600.0 + anchor_y
@@ -249,9 +250,19 @@ def _plot_fit_panel(
     ax.axhline(kin[K.STEADY_STATE], c=colors[3], linestyle="--")
 
     if annotate and not pd.isna(maxV) and len(params):
+        # Anchor on the FITTED CURVE, not on a reconstruction of it. params[0]/2
+        # is the bare sigmoid midpoint, which omits the offset and the drift, so
+        # on a sigmoid_drift(_offset) fit the arrow pointed into empty space
+        # beside the tangent it labels. Evaluating the fit is what the tau_lag
+        # annotation below already does.
         ax.annotate(
             f"$V_{{max}}=$ {maxV:.2f} u/h",
-            (maxV_time, params[0] / 2.0),
+            (
+                maxV_time,
+                float(
+                    fit_function(maxV_time.total_seconds() / 3600.0, *params)
+                ),
+            ),
             xytext=(24, 0),
             textcoords="offset points",
             arrowprops={"arrowstyle": "->"},
@@ -274,9 +285,19 @@ def _plot_fit_panel(
         # in that case. Matches legacy plot_kinetics behavior.
         if not pd.isna(ss_time):
             ss_h = ss_time.total_seconds() / 3600.0
+            # Same rule as V_max above, and evaluated at the CLAMPED time so the
+            # label still lands on the curve when completion falls past the last
+            # timepoint. The steady-state hline stays at the reported value,
+            # which is drift-free by design -- see the kinetics convention.
+            ss_at = min(ss_time, data[x].max())
             ax.annotate(
                 f"$\\tau_{{ss}}=$ {ss_h:.2f} h",
-                (min(ss_time, data[x].max()), kin[K.STEADY_STATE]),
+                (
+                    ss_at,
+                    float(
+                        fit_function(ss_at.total_seconds() / 3600.0, *params)
+                    ),
+                ),
                 xytext=(0, -12),
                 textcoords="offset points",
                 ha="left",
@@ -308,7 +329,7 @@ def plot_fit_overlay(
     facet_kws: optional dict of kwargs passed to sns.FacetGrid (e.g. {'sharey': False}).
     """
     from cdk.instruments.platereader.constants import PlateReaderDataColumn
-    from cdk.analysis.cytosol.analysis import average_kinetics
+    from cdk.analysis.utils.kinetics import average_kinetics
 
     read = PlateReaderDataColumn.READ
     avg_keys = [col] + ([read] if read in data.columns else [])
@@ -318,7 +339,9 @@ def plot_fit_overlay(
         kwargs.setdefault("col_wrap", min(max(data[col].nunique(), 1), 3))
     if facet_kws is None:
         facet_kws = {}
-    g = sns.FacetGrid(data, col=col, height=4, aspect=1.5, **kwargs, **facet_kws)
+    g = sns.FacetGrid(
+        data, col=col, height=4, aspect=1.5, **kwargs, **facet_kws
+    )
     g.map_dataframe(
         _plot_fit_panel,
         kinetics=avg,
@@ -340,9 +363,21 @@ def plot_fit_overlay(
     return g
 
 
-def _plot_fit_params(kinetics, x, y, hue, ax, palette=None):
-    sns.barplot(data=kinetics, x=x, y=y, hue=hue, ax=ax, legend=False, palette=palette)
-    from cdk.instruments.platereader.constants import KineticOutput as K
+def _plot_fit_params(kinetics, x, y, hue, ax, palette=None, legend=False):
+    """One bar panel: bars per group, dots coloured by fit quality.
+
+    `legend` controls the DOT legend only. The bars' hue is the same column as
+    their x, so a bar legend would just repeat the tick labels; the Good Fit
+    colours are the only encoding here that cannot be read off an axis, and
+    plot_kinetics_summary turns them on for a single panel per row.
+    """
+    sns.barplot(
+        data=kinetics, x=x, y=y, hue=hue, ax=ax, legend=False, palette=palette
+    )
+    from cdk.instruments.platereader.constants import (
+        GOOD_FIT_R_SQUARED,
+        KineticOutput as K,
+    )
 
     if K.GOOD_FIT in kinetics.columns:
         sns.stripplot(
@@ -352,8 +387,15 @@ def _plot_fit_params(kinetics, x, y, hue, ax, palette=None):
             hue=K.GOOD_FIT,
             ax=ax,
             palette={True: "#1f77b4", False: "#ff7f0e"},
-            legend=False,
+            legend=legend,
         )
+        if legend and ax.get_legend() is not None:
+            ax.legend(
+                title=f"Good fit ($R^2$ > {GOOD_FIT_R_SQUARED})",
+                loc="best",
+                fontsize="x-small",
+                title_fontsize="x-small",
+            )
     ax.tick_params(axis="x", labelsize="x-small", rotation=90)
     ax.set_xlabel(x)
     ax.set_ylabel(y)
@@ -379,7 +421,7 @@ def plot_kinetics_summary(
 
     if ys_to_plot is None:
         ys_to_plot = [K.STEADY_STATE, K.MAX_VELOCITY]
-        if fit_function_name == "sigmoid_drift":
+        if fit_function_name in {"sigmoid_drift", "sigmoid_drift_offset"}:
             ys_to_plot.append(K.DRIFT)
 
     experiments = [("Experiment", data)]
@@ -392,7 +434,11 @@ def plot_kinetics_summary(
     k = kinetics.reset_index()
     n_rows, n_cols = len(experiments), len(ys_to_plot) + int(plot_time_series)
     fig, axes = plt.subplots(
-        n_rows, n_cols, figsize=(5 * n_cols, 5 * n_rows), squeeze=False, dpi=300
+        n_rows,
+        n_cols,
+        figsize=(5 * n_cols, 5 * n_rows),
+        squeeze=False,
+        dpi=300,
     )
 
     user_palette = kwargs.pop("palette", None)
@@ -419,10 +465,18 @@ def plot_kinetics_summary(
         ksub = k
         if "Experiment" in k.columns and "Experiment" in data.columns:
             ksub = k[k["Experiment"] == experiment]
-        for ax, y in zip(axes[i, int(plot_time_series) :], ys_to_plot):
+        bar_axes = list(axes[i, int(plot_time_series) :])
+        for j, (ax, y) in enumerate(zip(bar_axes, ys_to_plot)):
             _plot_fit_params(
-                ksub, x=experiment_split, y=y, hue=experiment_split, ax=ax,
+                ksub,
+                x=experiment_split,
+                y=y,
+                hue=experiment_split,
+                ax=ax,
                 palette=palette,
+                # One key per row, on the last panel, so it sits at the
+                # figure's right edge rather than once per parameter.
+                legend=(j == len(ys_to_plot) - 1),
             )
 
     fig.tight_layout()
@@ -452,45 +506,50 @@ def _format_time_axis(plot: sns.FacetGrid | matplotlib.axes.Axes) -> None:
         ax.set_xlabel("Time (hours)")
 
 
-def plot_standard_curve(
-    curve,
+def _plot_standard_curve_panel(
+    data,
     *,
-    ax=None,
+    curve,
+    known: str,
+    response: str,
+    hue: str | None = None,
     show_points: bool = True,
     show_error_bars: bool = True,
+    annotate: bool = True,
+    palette=None,
     **kwargs,
 ):
-    """Plot a fitted StandardCurve: replicate scatter, mean +/- SD error bars,
-    the fitted line, and a fit-quality annotation (spec §4.2; ports the bespoke
-    plot_calibration_curve).
-
-    Replicate aggregation for the error bars happens HERE, never in the fit.
-    """
+    """One panel: replicate wells, mean +/- SD, the fitted model, the fit
+    annotation. Mirrors _plot_fit_panel's role for kinetics."""
     import numpy as np
 
     from cdk.analysis.utils.fitting import CALIBRATION_MODELS
-    from cdk.instruments.platereader.lineage import Quantity
 
-    src = curve.source
-    df = src.data
-    known = curve.output.name  # x axis, e.g. "pH"
-    response = src.active_data_column  # y axis, the ratio column
-    pts = df[[known, response]].dropna()
-
-    if ax is None:
-        _, ax = plt.subplots(figsize=(6, 4))
+    ax = plt.gca()
+    pts = data[[known, response] + ([hue] if hue else [])].dropna(
+        subset=[known, response]
+    )
+    if pts.empty:
+        return
 
     if show_points:
-        ax.scatter(
-            pts[known],
-            pts[response],
+        sns.scatterplot(
+            data=pts,
+            x=known,
+            y=response,
+            hue=hue,
+            palette=palette if hue else None,
+            color=None if hue else "gray",
             alpha=0.5,
-            color="gray",
             s=30,
             zorder=1,
-            label="Replicates",
+            legend=bool(hue),
+            ax=ax,
+            label=None if hue else "Wells",
         )
     if show_error_bars:
+        # Across WELLS, now that each point is already a well: this is the
+        # between-well spread, not read noise.
         stats = pts.groupby(known)[response].agg(["mean", "std"]).reset_index()
         ax.errorbar(
             stats[known],
@@ -500,6 +559,7 @@ def plot_standard_curve(
             capsize=4,
             color="steelblue",
             markersize=7,
+            zorder=2,
             label="Mean +/- SD",
         )
 
@@ -511,26 +571,85 @@ def plot_standard_curve(
         "--",
         color="tomato",
         linewidth=1.5,
+        zorder=3,
         label="Fit",
     )
 
-    slope, intercept = curve.result.params
-    ax.text(
-        0.05,
-        0.95,
-        f"y = {slope:.4f}x + {intercept:.4f}\n"
-        f"$R^2$ = {curve.result.r_squared:.4f}",
-        transform=ax.transAxes,
-        va="top",
-        fontsize=9,
-        bbox=dict(boxstyle="round", facecolor="wheat", alpha=0.5),
+    if annotate:
+        # Built from the fitted parameter NAMES, so a model that is not a
+        # (slope, intercept) pair still annotates.
+        terms = ", ".join(
+            f"{name} = {value:.4g}"
+            for name, value in zip(
+                curve.result.param_names, curve.result.params
+            )
+        )
+        ax.text(
+            0.05,
+            0.95,
+            f"{curve.model}: {terms}\n$R^2$ = {curve.result.r_squared:.4f}",
+            transform=ax.transAxes,
+            va="top",
+            fontsize=9,
+            bbox=dict(boxstyle="round", facecolor="wheat", alpha=0.5),
+        )
+
+
+def plot_standard_curve(
+    curve,
+    *,
+    hue: str | None = None,
+    col: str | None = None,
+    show_points: bool = True,
+    show_error_bars: bool = True,
+    annotate: bool = True,
+    labels: tuple = (None, None),
+    show_plot: bool = False,
+    facet_kws: dict | None = None,
+    palette=None,
+    **kwargs,
+) -> sns.FacetGrid:
+    """Plot a fitted StandardCurve: one marker per standard well, mean +/- SD
+    error bars, the fitted model, and a fit-quality annotation.
+
+    Figure-level and faceted like every other helper here, so it composes the
+    same way: `col=` panels, `facet_kws=` reaches FacetGrid, `**kwargs` reaches
+    it too, and the return is the FacetGrid.
+
+    Draws `curve.points` -- the collapsed frame the fit actually ran on, one
+    row per standard well -- so the markers, the error bars and the line all
+    describe the same numbers. Replicate aggregation for the error bars happens
+    HERE, never in the fit.
+    """
+    known = curve.output.name
+    response = curve.data_column
+    data = curve.points
+
+    if col is not None and "row" not in kwargs:
+        kwargs.setdefault("col_wrap", min(max(data[col].nunique(), 1), 3))
+    kwargs.setdefault("height", 4)
+    kwargs.setdefault("aspect", 1.5)
+    g = sns.FacetGrid(data, col=col, **kwargs, **(facet_kws or {}))
+    g.map_dataframe(
+        _plot_standard_curve_panel,
+        curve=curve,
+        known=known,
+        response=response,
+        hue=hue,
+        show_points=show_points,
+        show_error_bars=show_error_bars,
+        annotate=annotate,
+        palette=palette,
     )
 
-    y_label = (
-        curve.expects.name if isinstance(curve.expects, Quantity) else response
-    )
-    ax.set_xlabel(known)
-    ax.set_ylabel(f"{y_label} ({response})")
-    ax.legend(loc="lower right", fontsize=8)
-    sns.despine(ax=ax)
-    return ax
+    x_label, y_label = labels
+    g.set_xlabels(x_label or known)
+    g.set_ylabels(y_label or curve.source._y_label(response) or response)
+    for ax in g.axes.flat:
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(loc="lower right", fontsize=8)
+    sns.despine(fig=g.figure)
+
+    if show_plot:
+        plt.show()
+    return g

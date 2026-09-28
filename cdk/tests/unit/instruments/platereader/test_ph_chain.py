@@ -40,9 +40,7 @@ def test_synthetic_pH_chain_recovers_calibration_and_kinetics():
     )
 
     cal_ratio = cal.ratio("490,535", "440,535")
-    curve = cal_ratio.fit_standard_curve(
-        known="pH", standard_name="pH Standard"
-    )
+    curve = cal_ratio.fit_standard_curve(known="pH")
 
     # Calibration recovered (planted slope/intercept live in their own CSV).
     planted = pd.read_csv(_DATA / "synthetic-ph-params-calibration.csv").iloc[

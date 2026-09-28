@@ -1,101 +1,34 @@
-import pandas as pd
-import numpy as np
+"""Kinetic curve fitting.
+
+Fits a sigmoid to each group of a long-form frame and reports the derived
+kinetic parameters (steady state, max velocity, lag time, completion time).
+General-purpose: nothing here is specific to one instrument.
+"""
 
 import logging
 
-log = logging.getLogger(__name__)
-
-from cdk.instruments.platereader.constants import (
-    PlateReaderDataColumn,
-    MetadataColumn,
-    ReadModality,
-    DEFAULT_Y_LABELS,
-    KineticOutput as K,
-    DEFAULT_COMPLETION_THRESHOLD,
-    GOOD_FIT_R_SQUARED,
-    REQUIRED_READ_COLUMNS,
-    STANDARD_READ_COLUMNS_BY_MODALITY,
-    reorder_columns,
-)
-from cdk.instruments.platereader.result import PlateReaderDataFormat
-from cdk.instruments.platereader.transforms import (
-    infer_format,
-    wavelength_cols,
-)
-from cdk.instruments.platemap import PlatemapColumn, WellType
+import numpy as np
+import pandas as pd
 
 from cdk.analysis.utils.fitting import (
     fit_sigmoid,
     logistic_time_to_fraction,
 )
+from cdk.instruments.platemap import PlatemapColumn, WellType
+from cdk.instruments.platereader.constants import (
+    DEFAULT_COMPLETION_THRESHOLD,
+    GOOD_FIT_R_SQUARED,
+    MetadataColumn,
+    PlateReaderDataColumn,
+    REQUIRED_READ_COLUMNS,
+    STANDARD_READ_COLUMNS_BY_MODALITY,
+    KineticOutput as K,
+    reorder_columns,
+)
+
+log = logging.getLogger(__name__)
 
 
-### Normalization and data manipulation
-def blank_data(
-    df: pd.DataFrame,
-    blank_name: str = "Blank",
-    source_col: str = PlateReaderDataColumn.DATA,
-    window: pd.Timedelta = pd.Timedelta(1, "h"),
-) -> pd.DataFrame:
-    """Subtract a named blank reference from `source_col`.
-
-    Format is inferred from the DataFrame columns. Returns a copy of `df`
-    with a `Data_blanked` column added.
-    """
-    import operator
-    from cdk.instruments.platereader.transforms import (
-        apply_reference,
-        infer_format,
-    )
-
-    values = apply_reference(
-        df,
-        source_col=source_col,
-        reference_name=blank_name,
-        name_col=PlatemapColumn.NAME,
-        combine=operator.sub,
-        format=infer_format(df),
-        window=window,
-    )
-    result = df.copy()
-    result[PlateReaderDataColumn.DATA_BLANKED] = values
-    return result
-
-
-def normalize_data_to_standards(
-    df: pd.DataFrame,
-    standard_name: str,
-    source_col: str = PlateReaderDataColumn.DATA,
-    group_by: list | None = None,
-    window: pd.Timedelta = pd.Timedelta(1, "h"),
-) -> pd.DataFrame:
-    """Divide by a named reference to produce a dimensionless normalized column.
-
-    Format is inferred from the DataFrame columns. Returns a copy of `df`
-    with a `Data_normalized` column added.
-    """
-    import operator
-    from cdk.instruments.platereader.transforms import (
-        apply_reference,
-        infer_format,
-    )
-
-    values = apply_reference(
-        df,
-        source_col=source_col,
-        reference_name=standard_name,
-        name_col=PlatemapColumn.NAME,
-        combine=operator.truediv,
-        format=infer_format(df),
-        window=window,
-        group_by=tuple(group_by) if group_by else (),
-    )
-    result = df.copy()
-    result[PlateReaderDataColumn.DATA_NORMALIZED] = values
-    return result
-
-
-### Kinetics analysis
 DEFAULT_ANALYSIS_COLUMNS = [
     WellType.SAMPLE.value,
     WellType.POSITIVE_CONTROL.value,
@@ -133,9 +66,13 @@ def kinetic_analysis_per_well(
     completion_threshold=DEFAULT_COMPLETION_THRESHOLD,
 ) -> pd.Series | None:
     before = len(data)
-    data = data.drop(index=data[data[data_column].isna()].index) # First, drop NA values
+    data = data.drop(
+        index=data[data[data_column].isna()].index
+    )  # First, drop NA values
     if len(data) < before:
-        log.debug(f"{group_keys}: dropped {before - len(data)} / {before} rows with NaN data values.")
+        log.debug(
+            f"{group_keys}: dropped {before - len(data)} / {before} rows with NaN data values."
+        )
     if data.empty:
         log.warning(
             f"{group_keys} had no data for {data_column}. No fit could be made."
@@ -156,8 +93,21 @@ def kinetic_analysis_per_well(
     maxV_time = pd.to_timedelta(t0, unit="h")
 
     lag_time = pd.NaT
-    if np.abs(maxV) > 1e-5: # set hard threshold?
+    if np.abs(maxV) > 1e-5:  # set hard threshold?
         try:
+            # Lag = where the max-velocity tangent meets the curve's OWN
+            # baseline, which for sigmoid_drift(_offset) is c + b(t-tau), not
+            # y = 0. Both the drift and the offset cancel out of that
+            # intersection, leaving t0 - (L/2)/maxV = t0 - 2/k for all three
+            # fit functions:
+            #
+            #   tangent(t) = (kL/4 + b)(t - t0) + L/2 + b(t0 - tau) + c
+            #   baseline(t) = b(t - tau) + c
+            #   equal  =>  (kL/4)(t - t0) + L/2 = 0  =>  t = t0 - 2/k
+            #
+            # So do NOT "correct" this to intercept y=0 (which would report an
+            # earlier lag) or to add the offset back (which changes nothing).
+            # test_lag_is_the_tangent_baseline_intercept pins both.
             lag = -(L / 2) / maxV + t0
             lag_time = pd.to_timedelta(lag, unit="h")
         except Exception as e:
@@ -289,42 +239,47 @@ def kinetic_analysis(
     # Rejoin all standard metadata columns absent from group_by.
     # Metadata is per-Read; use Read as the join key.
     missing_meta = [
-        c for c in MetadataColumn
+        c
+        for c in MetadataColumn
         if c in data.columns and c not in kinetics.columns
     ]
-    if missing_meta and read_col in kinetics.columns and read_col in data.columns:
-        meta = (
-            data.drop_duplicates(subset=[read_col])
-            .set_index(read_col)[missing_meta]
-        )
+    if (
+        missing_meta
+        and read_col in kinetics.columns
+        and read_col in data.columns
+    ):
+        meta = data.drop_duplicates(subset=[read_col]).set_index(read_col)[
+            missing_meta
+        ]
         kinetics = kinetics.join(meta, on=read_col)
 
     # Rejoin per-read optics columns, modality-aware: only include columns
     # relevant to the modalities present in the kinetics frame.
     modality_col = PlateReaderDataColumn.READ_MODALITY
     if read_col in kinetics.columns and modality_col in data.columns:
-        read_to_modality = (
-            data.drop_duplicates(subset=[read_col])
-            .set_index(read_col)[modality_col]
-        )
+        read_to_modality = data.drop_duplicates(subset=[read_col]).set_index(
+            read_col
+        )[modality_col]
         present_modalities = {
             read_to_modality[r]
             for r in kinetics[read_col].unique()
             if r in read_to_modality.index
         }
-        relevant_optics = frozenset().union(*(
-            STANDARD_READ_COLUMNS_BY_MODALITY.get(m, frozenset())
-            for m in present_modalities
-        ))
+        relevant_optics = frozenset().union(
+            *(
+                STANDARD_READ_COLUMNS_BY_MODALITY.get(m, frozenset())
+                for m in present_modalities
+            )
+        )
         read_cols_to_join = [
-            c for c in REQUIRED_READ_COLUMNS | relevant_optics
+            c
+            for c in REQUIRED_READ_COLUMNS | relevant_optics
             if c in data.columns and c not in kinetics.columns
         ]
         if read_cols_to_join:
-            read_meta = (
-                data.drop_duplicates(subset=[read_col])
-                .set_index(read_col)[read_cols_to_join]
-            )
+            read_meta = data.drop_duplicates(subset=[read_col]).set_index(
+                read_col
+            )[read_cols_to_join]
             kinetics = kinetics.join(read_meta, on=read_col)
 
     # Rejoin Name via (Experiment, Well) when absent from the kinetics frame
@@ -338,13 +293,13 @@ def kinetic_analysis(
         and well_col in kinetics.columns
     ):
         join_keys = [
-            k for k in [exp_col, well_col]
+            k
+            for k in [exp_col, well_col]
             if k in kinetics.columns and k in data.columns
         ]
-        name_lookup = (
-            data.drop_duplicates(subset=join_keys)
-            [[*join_keys, name_col]]
-        )
+        name_lookup = data.drop_duplicates(subset=join_keys)[
+            [*join_keys, name_col]
+        ]
         kinetics = kinetics.merge(name_lookup, on=join_keys, how="left")
 
     return reorder_columns(kinetics)
@@ -381,103 +336,3 @@ def average_kinetics(kinetics: pd.DataFrame, group_by: list) -> pd.DataFrame:
     )
     out[K.FIT_FUNCTION] = g[K.FIT_FUNCTION].first()
     return reorder_columns(out)
-
-
-### Analysis plots
-
-_DATA_COLUMNS = {
-    PlateReaderDataColumn.DATA,
-    PlateReaderDataColumn.DATA_BLANKED,
-    PlateReaderDataColumn.DATA_NORMALIZED,
-}
-
-def plot_curves(
-    data: pd.DataFrame,
-    x=None,
-    y: str = PlateReaderDataColumn.DATA,
-    hue: str = PlatemapColumn.NAME,
-    format=None,
-    labels: tuple = (None, None),
-    exclude_types: list | None = None,
-    show_plot: bool = False,
-    **kwargs,
-):
-    """Plot curves from a DataFrame. Dispatches to plot_curves (kinetic/spectrum)
-    or plot_bars (endpoint) based on data columns.
-
-    format: PlateReaderDataFormat override; inferred from data columns if None.
-    """
-    from cdk.viz import plotting
-
-    if format is None:
-        format = infer_format(data)
-
-    # Auto-facet by Read when multiple reads are present and no facet is set.
-    col = kwargs.get("col")
-    row = kwargs.get("row")
-    # if (
-    #     PlateReaderDataColumn.READ in data.columns
-    #     and data[PlateReaderDataColumn.READ].nunique() > 1
-    #     and col != PlateReaderDataColumn.READ
-    #     and row != PlateReaderDataColumn.READ
-    # ):
-    #     kwargs["col"] = PlateReaderDataColumn.READ
-
-    # Resolve y-label from the y column name or read modality.
-    y_label = labels[1]
-    if y_label is None:
-        y_label = y
-        if y in _DATA_COLUMNS:
-            if (
-                PlateReaderDataColumn.READ_MODALITY in data.columns
-                and data[PlateReaderDataColumn.READ_MODALITY].nunique() == 1
-            ):
-                modality = (
-                    data[PlateReaderDataColumn.READ_MODALITY].dropna().unique()[0]
-                )
-                label, unit = DEFAULT_Y_LABELS.get(modality, (None, None))
-                if label:
-                    if y != PlateReaderDataColumn.DATA:
-                        unit = f"{unit}, blanked" if y == PlateReaderDataColumn.DATA_BLANKED else "Normalized"
-                    y_label = f"{label} ({unit})"
-
-    if exclude_types is not None:
-        plot_data = data[~data[PlatemapColumn.TYPE].isin(exclude_types)]
-    else:
-        plot_data = data
-
-    resolved_labels = (labels[0], y_label)
-    if format == PlateReaderDataFormat.KINETIC:
-        x = x or PlateReaderDataColumn.TIME
-        return plotting.plot_curves(
-            plot_data,
-            x=x,
-            y=y,
-            hue=hue,
-            labels=resolved_labels,
-            show_plot=show_plot,
-            **kwargs,
-        )
-    if format == PlateReaderDataFormat.SPECTRUM:
-        wl = wavelength_cols(data)
-        x = x or (wl[0] if wl else PlateReaderDataColumn.EMISSION)
-        return plotting.plot_curves(
-            plot_data,
-            x=x,
-            y=y,
-            hue=hue,
-            labels=resolved_labels,
-            show_plot=show_plot,
-            **kwargs,
-        )
-    # ENDPOINT
-    x = x or PlatemapColumn.NAME
-    return plotting.plot_bars(
-        plot_data,
-        x=x,
-        y=y,
-        hue=hue,
-        labels=resolved_labels,
-        show_plot=show_plot,
-        **kwargs,
-    )

@@ -40,6 +40,7 @@ class PlatemapColumn(StrEnum):
 
 REQUIRED_COLUMNS = set(PlatemapColumn)
 
+
 class WellType(StrEnum):
     SAMPLE = "Sample"
     POSITIVE_CONTROL = "Positive Control"
@@ -50,10 +51,15 @@ class WellType(StrEnum):
 
 VALID_TYPES = frozenset(WellType)
 
-COMMON_RENAME_MAP = {"Experiment Name": PlatemapColumn.EXPERIMENT,
-                     "Sample Type": PlatemapColumn.TYPE}
+COMMON_RENAME_MAP = {
+    "Experiment Name": PlatemapColumn.EXPERIMENT,
+    "Sample Type": PlatemapColumn.TYPE,
+}
 
-def load_platemap(path: Path | str | io.StringIO, sep: str = ",") -> pd.DataFrame:
+
+def load_platemap(
+    path: Path | str | io.StringIO, sep: str = ","
+) -> pd.DataFrame:
     """Load a platemap from a CSV, TSV, or XLSX file.
 
     Args:
@@ -102,13 +108,25 @@ def load_platemap(path: Path | str | io.StringIO, sep: str = ",") -> pd.DataFram
             log.debug("Dropped %d row(s) with no Well value.", dropped)
 
     if PlatemapColumn.WELL in df.columns:
-        df[PlatemapColumn.WELL] = df[PlatemapColumn.WELL].str.replace(":", "", regex=False)
+        df[PlatemapColumn.WELL] = df[PlatemapColumn.WELL].str.replace(
+            ":", "", regex=False
+        )
 
     if PlatemapColumn.NAME in df.columns:
         df[PlatemapColumn.NAME] = df[PlatemapColumn.NAME].astype(str)
 
+    dates = df[PlatemapColumn.DATE]
+    if pd.api.types.is_numeric_dtype(dates):
+        # A date written as a bare 20260416 reads as int64, and to_datetime
+        # then takes it for nanoseconds since epoch -- 1970-01-01 plus 20ms
+        # -- because format= only applies to strings. Render the digits back
+        # so the format actually gets a chance to match. Int64 keeps missing
+        # values missing rather than turning them into "nan" or "20260416.0".
+        dates = dates.astype("Int64").astype(str)
+        dates = dates.where(dates != "<NA>", None)
+
     try:
-        df[PlatemapColumn.DATE] = pd.to_datetime(df[PlatemapColumn.DATE], format="mixed")
+        df[PlatemapColumn.DATE] = pd.to_datetime(dates, format="mixed")
     except Exception as e:
         raise ValueError(
             f"Platemap 'Date' column could not be parsed as timestamps: {e}"
@@ -131,19 +149,27 @@ def validate_platemap(df: pd.DataFrame) -> None:
     """
     missing = REQUIRED_COLUMNS - set(df.columns)
     if missing:
-        raise ValueError(f"Platemap is missing required columns: {sorted(missing)}")
+        raise ValueError(
+            f"Platemap is missing required columns: {sorted(missing)}"
+        )
 
     if PlatemapColumn.WELL in df.columns:
-        duplicates = df[PlatemapColumn.WELL][df[PlatemapColumn.WELL].duplicated()].tolist()
+        duplicates = df[PlatemapColumn.WELL][
+            df[PlatemapColumn.WELL].duplicated()
+        ].tolist()
         if duplicates:
-            raise ValueError(f"Platemap contains duplicate wells: {duplicates}")
+            raise ValueError(
+                f"Platemap contains duplicate wells: {duplicates}"
+            )
 
     if not pd.api.types.is_datetime64_any_dtype(df[PlatemapColumn.DATE]):
         raise ValueError(
             f"Platemap 'Date' column must be datetime dtype, got {df[PlatemapColumn.DATE].dtype!r}."
         )
 
-    invalid_types = set(df[PlatemapColumn.TYPE].dropna().unique()) - VALID_TYPES
+    invalid_types = (
+        set(df[PlatemapColumn.TYPE].dropna().unique()) - VALID_TYPES
+    )
     if invalid_types:
         log.warning(
             "Platemap 'Type' column contains unexpected values: %s. "
@@ -153,22 +179,41 @@ def validate_platemap(df: pd.DataFrame) -> None:
         )
 
 
+def _well_sample(wells, limit: int = 3) -> str:
+    """A few well names, for telling two naming conventions apart."""
+    names = sorted(str(w) for w in wells)
+    shown = ", ".join(names[:limit])
+    return f"{shown}, …" if len(names) > limit else shown
+
+
 def merge_platemap(data: pd.DataFrame, platemap: pd.DataFrame) -> pd.DataFrame:
     """Merge a platemap into a data DataFrame on the Well column.
 
-    Validates the platemap, checks that ``data`` has a Well column, warns
-    about wells in ``data`` with no platemap entry, and returns a left-merged
-    DataFrame so unmatched data rows are preserved with NaN platemap columns.
+    Validates the platemap, checks that ``data`` has a Well column, and
+    INNER-merges: wells with no platemap entry are dropped, and named in a
+    warning on the way past.
+
+    Dropping rather than keeping them, because keeping them does not work.
+    A reader scans every well it is asked to, including the empty ones, so
+    unmapped wells are routine -- a 30-well experiment on a 384-well plate
+    leaves 354 of them. Carried through, each one holds a row whose Date and
+    Experiment are NaN, and those are part of the reference match key
+    (``ID_COLUMNS``), so the row matches no blank or standard and turns to
+    NaN at the first ``.blank()`` or ``.normalize()`` anyway -- reported
+    there as a reference-matching problem rather than an incomplete
+    platemap. Dropping here loses the same rows, at the point where the
+    reason is still legible.
 
     Args:
         data: DataFrame containing at minimum a ``Well`` column.
         platemap: Platemap DataFrame to merge in.
 
     Returns:
-        The merged DataFrame.
+        The merged DataFrame, restricted to wells the platemap describes.
 
     Raises:
-        ValueError: If ``data`` has no Well column, or if ``platemap`` is invalid.
+        ValueError: If ``data`` has no Well column, if ``platemap`` is
+            invalid, or if the two share no wells at all.
     """
     if PlatemapColumn.WELL not in data.columns:
         raise ValueError("`data` is missing required column: 'Well'")
@@ -184,11 +229,25 @@ def merge_platemap(data: pd.DataFrame, platemap: pd.DataFrame) -> pd.DataFrame:
         )
         return data
 
-    unmatched = set(data[PlatemapColumn.WELL]) - set(platemap[PlatemapColumn.WELL])
-    if unmatched:
-        log.warning(
-            "Wells in `data` have no platemap entry and will have NaN metadata: %s",
-            sorted(unmatched),
+    data_wells = set(data[PlatemapColumn.WELL])
+    platemap_wells = set(platemap[PlatemapColumn.WELL])
+
+    # An inner merge that keeps nothing is a well-naming mismatch ("A1" vs
+    # "A01"), not a filter. Say so here rather than handing back an empty
+    # frame for the caller to puzzle over -- the same rule `select` and
+    # `__getitem__` follow for an empty selection.
+    if data_wells and not (data_wells & platemap_wells):
+        raise ValueError(
+            "Platemap and data share no wells, so the merge would drop every "
+            f"row; check the well-name format (data: {_well_sample(data_wells)}"
+            f"; platemap: {_well_sample(platemap_wells)})."
         )
 
-    return data.merge(platemap, on=PlatemapColumn.WELL, how="left")
+    unmatched = data_wells - platemap_wells
+    if unmatched:
+        log.warning(
+            "Wells absent from the platemap and dropped by the merge: %s",
+            sorted(str(w) for w in unmatched),
+        )
+
+    return data.merge(platemap, on=PlatemapColumn.WELL, how="inner")

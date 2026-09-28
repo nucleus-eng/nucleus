@@ -1,6 +1,6 @@
 # src/cdk/instruments/platereader/kinetics.py
 """Standalone Kinetics object: per-group fit results plus an immutable
-back-pointer to the PlateReaderData they were fit on (§7)."""
+back-pointer to the PlateReaderData they were fit on."""
 from __future__ import annotations
 
 import logging
@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 if TYPE_CHECKING:
-    from .result import PlateReaderData
+    from .data import PlateReaderData
 
 from ..platemap import PlatemapColumn, WellType
 from .constants import reorder_columns as _reorder_columns
@@ -63,17 +63,38 @@ class Kinetics:
 
         time_precision: decimal places on timedelta columns (seconds). None keeps full precision.
         """
-        from .constants import KineticOutput as K, PlateReaderDataColumn, MetadataColumn
-        required_metadata_columns = {PlateReaderDataColumn.READ, MetadataColumn.READER_ID, MetadataColumn.READER_TYPE}
-        redundant_columns = [c for c in (list(self.group_by) + list(required_metadata_columns)) if self.results[c].nunique() == 1]
-        exclude_columns = [K.FIT_PARAMS,]+list(self.source.metadata_columns -\
-                                                required_metadata_columns) + redundant_columns
+        from .constants import (
+            KineticOutput as K,
+            PlateReaderDataColumn,
+            MetadataColumn,
+        )
+
+        required_metadata_columns = {
+            PlateReaderDataColumn.READ,
+            MetadataColumn.READER_ID,
+            MetadataColumn.READER_TYPE,
+        }
+        redundant_columns = [
+            c
+            for c in (list(self.group_by) + list(required_metadata_columns))
+            if self.results[c].nunique() == 1
+        ]
+        exclude_columns = (
+            [
+                K.FIT_PARAMS,
+            ]
+            + list(self.source.metadata_columns - required_metadata_columns)
+            + redundant_columns
+        )
         df = self.results.drop(columns=exclude_columns, errors="ignore")
         df = df.dropna(axis="columns", how="all")
         if time_precision is not None:
             for col in [K.MAX_VELOCITY_TIME, K.LAG_TIME, K.COMPLETION_TIME]:
                 if col in df.columns:
-                    df[col] = pd.to_timedelta(df[col].dt.total_seconds().round(time_precision), unit="s")
+                    df[col] = pd.to_timedelta(
+                        df[col].dt.total_seconds().round(time_precision),
+                        unit="s",
+                    )
         return _reorder_columns(df)
 
     def with_platemap(self) -> pd.DataFrame:
@@ -168,6 +189,7 @@ class Kinetics:
         experiment_split: str = PlatemapColumn.NAME,
         ys_to_plot: list | None = None,
         plot_time_series: bool = True,
+        exclude_types=(WellType.STANDARD, WellType.BLANK),
         palette=None,
     ):
         """Per-experiment time-series + parameter bars (legacy plot_summary).
@@ -178,17 +200,25 @@ class Kinetics:
                 to [Steady State, Max Velocity, Drift] for sigmoid_drift, else
                 [Steady State, Max Velocity].
             plot_time_series: Include the time-series panel.
+            exclude_types: Well types to leave out of the time-series panel.
+                Defaults to excluding standards and blanks, matching `plot`
+                and `kinetic_analysis` -- the fit results already exclude
+                them, so anything else leaves the curves panel describing a
+                different set of wells than the bars beside it. Pass None to
+                draw every well.
             palette: Seaborn palette name, list, or dict. Both the time-series
                 and bar panels share the same palette so colors stay consistent
                 across panels.
         """
         from cdk.viz import plotting
 
-        experiment_split = _resolve_group_col(
-            experiment_split, self.source.data
-        )
+        data = self.source.data
+        if exclude_types is not None and PlatemapColumn.TYPE in data.columns:
+            data = data[~data[PlatemapColumn.TYPE].isin(exclude_types)]
+
+        experiment_split = _resolve_group_col(experiment_split, data)
         return plotting.plot_kinetics_summary(
-            self.source.data,
+            data,
             self.results,
             data_column=self.data_column,
             fit_function_name=self.fit_function,
@@ -199,7 +229,9 @@ class Kinetics:
             palette=palette,
         )
 
-    def plot_response(self, x, y, hue=None, kind=None, facet_kws=None, **kwargs):
+    def plot_response(
+        self, x, y, hue=None, kind=None, facet_kws=None, **kwargs
+    ):
         """Fit response vs design variable: scatter for numeric x, bar for
         categorical; pass kind='scatter'/'bar' to force.
 
