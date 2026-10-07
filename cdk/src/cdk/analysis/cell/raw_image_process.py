@@ -55,7 +55,8 @@ PYRAMID_LEVEL_COLUMN = "Pyramid Level"
 # channel, we'll use the first channel with one of these names that we find.
 DEFAULT_SEGMENT_CHANNELS = [
     "Rhodamine",
-    "Alexa Fluor 647"
+    "Alexa Fluor 647",
+    "Brightfield"
 ]
 
 # Slug -> display name. A list value marks a multi-valued property, which
